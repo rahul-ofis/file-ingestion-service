@@ -1,0 +1,94 @@
+export type HealthResponse = {
+  status: string;
+  supported_extensions: string[];
+};
+
+export type FileUploadResponse = {
+  document_id: string;
+  file_name: string;
+  chunk_count: number;
+  chunk_ids: string[];
+  source_path: string;
+  source_type: string;
+  media_type: string;
+  asset_dir?: string | null;
+};
+
+export type FileLinksResponse = {
+  document_id: string;
+  expires_at: string;
+  expires_in: number;
+  media_type: string;
+  source_url: string;
+  image_urls: { filename: string; url: string }[];
+};
+
+export type DocumentSummary = {
+  document_id: string;
+  file_name: string;
+  source_type: string | null;
+  media_type: string;
+  chunk_count: number;
+  page_count: number;
+  created_at: string | null;
+  updated_at: string | null;
+};
+
+export type DocumentListResponse = {
+  status: string;
+  document_count: number;
+  documents: DocumentSummary[];
+};
+
+export type DocumentRecord = {
+  document_id: string;
+  file_name: string;
+  markdown: string;
+  source_path: string;
+  source_type: string | null;
+  media_type: string;
+  asset_dir: string | null;
+  source_metadata: Record<string, unknown>;
+  page_count: number;
+  unreadable_pages: number[];
+  created_at: string | null;
+  updated_at: string | null;
+};
+
+export type ChunkLocation = {
+  page_range: [number, number];
+  element_range: [number, number];
+  char_range: [number, number];
+  bboxes: unknown[];
+};
+
+export type ChunkRecord = {
+  chunk_id: string;
+  document_id: string;
+  chunk_index: number;
+  index: number;
+  text: string;
+  location: ChunkLocation;
+  embedding: number[] | null;
+};
+
+export type DocumentResponse = {
+  status: string;
+  document: DocumentRecord;
+};
+
+export type ChunkListResponse = {
+  status: string;
+  document_id: string;
+  chunk_count: number;
+  chunks: ChunkRecord[];
+};
+
+export type ChunkResponse = {
+  status: string;
+  chunk: ChunkRecord;
+};
+
+export type ApiError = {
+  detail: string | { error?: string };
+};

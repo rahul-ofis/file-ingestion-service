@@ -43,7 +43,9 @@ from app.parsing.converters import (
 from app.schemas import (
     ChunkListResponse,
     ChunkResponse,
+    DocumentListResponse,
     DocumentResponse,
+    DocumentSummary,
     FileDeleteResponse,
     FileLinksResponse,
     FileUploadResponse,
@@ -341,6 +343,21 @@ async def stream_document_image(
         raise _internal_server_error(
             f"streaming document image {filename} for {document_id}", e
         )
+
+
+@router.get("/documents", response_model=DocumentListResponse)
+async def list_documents():
+    """Return all persisted documents (newest first), without full markdown."""
+    try:
+        rows = await asyncio.to_thread(storage.list_document_summaries)
+        documents = [DocumentSummary(**row) for row in rows]
+        return DocumentListResponse(
+            status="success",
+            document_count=len(documents),
+            documents=documents,
+        )
+    except Exception as e:
+        raise _internal_server_error("listing documents", e)
 
 
 @router.get("/documents/{document_id}", response_model=DocumentResponse)

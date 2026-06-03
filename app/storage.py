@@ -21,6 +21,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    func,
     text,
 )
 from sqlalchemy.dialects.postgresql import JSONB, UUID
@@ -191,6 +192,25 @@ def fetch_document_chunks(document_id: str) -> List[Dict[str, Any]]:
         session.close()
 
 
+def list_document_summaries() -> List[Dict[str, Any]]:
+    """Return all documents (newest first) with chunk counts, without full markdown."""
+    session = SessionLocal()
+    try:
+        rows = (
+            session.query(
+                DocumentModel,
+                func.count(ChunkModel.id).label("chunk_count"),
+            )
+            .outerjoin(ChunkModel, ChunkModel.document_id == DocumentModel.id)
+            .group_by(DocumentModel.id)
+            .order_by(DocumentModel.created_at.desc())
+            .all()
+        )
+        return [_document_summary_to_dict(doc, int(chunk_count or 0)) for doc, chunk_count in rows]
+    finally:
+        session.close()
+
+
 def get_document_record(document_id: str) -> Optional[Dict[str, Any]]:
     """Return a single document row as a dict, or None."""
     session = SessionLocal()
@@ -250,6 +270,20 @@ def delete_document_record(document_id: str) -> bool:
         raise
     finally:
         session.close()
+
+
+def _document_summary_to_dict(row: DocumentModel, chunk_count: int) -> Dict[str, Any]:
+    metadata = row.source_metadata or {}
+    return {
+        "document_id": row.id,
+        "file_name": row.file_name,
+        "source_type": row.source_type,
+        "media_type": row.media_type or "application/octet-stream",
+        "chunk_count": chunk_count,
+        "page_count": int(metadata.get("page_count", 0) or 0),
+        "created_at": row.created_at.isoformat() if row.created_at else None,
+        "updated_at": row.updated_at.isoformat() if row.updated_at else None,
+    }
 
 
 def _document_to_dict(row: DocumentModel) -> Dict[str, Any]:

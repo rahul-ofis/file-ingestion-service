@@ -37,6 +37,23 @@ class FileLinksResponse(BaseModel):
     image_urls: List[SignedImageUrl] = []
 
 
+class DocumentSummary(BaseModel):
+    document_id: str
+    file_name: str
+    source_type: Optional[str] = None
+    media_type: str
+    chunk_count: int
+    page_count: int = 0
+    created_at: Optional[str] = None
+    updated_at: Optional[str] = None
+
+
+class DocumentListResponse(BaseModel):
+    status: str
+    document_count: int
+    documents: List[DocumentSummary]
+
+
 class DocumentResponse(BaseModel):
     status: str
     document: Dict[str, Any]

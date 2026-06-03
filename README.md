@@ -41,6 +41,14 @@ uvicorn app.main:app --reload --port 8000
 The schema is created (and self-healed) on startup. PostgreSQL must be running
 and reachable at `DATABASE_URL`.
 
+### Dev UI (Next.js)
+
+```bash
+cd test-frontend && cp .env.local.example .env.local && npm install && npm run dev
+```
+
+Opens at http://localhost:3000 (API on port 8000; CORS allows localhost:3000).
+
 ## Endpoints (prefix `/api/v1`)
 
 | Method | Path | Purpose |
@@ -50,6 +58,7 @@ and reachable at `DATABASE_URL`.
 | GET | `/file/{document_id}/links` | Issue signed URLs for source + extracted images. `?ttl=`. |
 | GET | `/files/{document_id}/source` | Stream the source (signed). `?exp&sig`. |
 | GET | `/files/{document_id}/images/{filename}` | Stream an extracted PNG (signed). |
+| GET | `/documents` | List all documents (summaries, newest first). |
 | GET | `/documents/{document_id}` | Document record. |
 | GET | `/documents/{document_id}/chunks` | All chunks for a document. |
 | GET | `/chunks/{chunk_id}` | Single chunk record. |
