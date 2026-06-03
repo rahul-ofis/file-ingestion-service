@@ -1,0 +1,287 @@
+"""PostgreSQL storage for parsed documents and semantic chunks.
+
+Generic-only schema (no legacy ``pdf_path``/``images_dir`` aliases) and no
+user/organization scoping — this service only stores documents and chunks. The
+``memories`` table and all MemBrain ingestion are intentionally absent.
+"""
+
+from __future__ import annotations
+
+import logging
+import uuid
+from datetime import datetime
+from typing import Any, Dict, List, Optional
+
+from sqlalchemy import (
+    Column,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+    text,
+)
+from sqlalchemy.dialects.postgresql import JSONB, UUID
+
+from app.db import Base, SessionLocal, engine
+
+logger = logging.getLogger(__name__)
+
+
+class DocumentModel(Base):
+    """SQLAlchemy model for parsed documents (generic, multi-format)."""
+
+    __tablename__ = "documents"
+
+    id = Column(String, primary_key=True)
+    file_name = Column(String, nullable=False)
+    markdown = Column(Text, nullable=False)
+    source_path = Column(Text, nullable=False)
+    source_type = Column(String(64), nullable=True)
+    media_type = Column(String(128), nullable=True)
+    asset_dir = Column(Text, nullable=True)
+    # Folds page_count/unreadable_pages plus per-format extras (width/height...).
+    source_metadata = Column(JSONB, nullable=True, default=dict)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+
+    __table_args__ = (
+        Index("idx_documents_file", "file_name"),
+    )
+
+
+class ChunkModel(Base):
+    """SQLAlchemy model for parsed semantic chunks."""
+
+    __tablename__ = "chunks"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    document_id = Column(String, ForeignKey("documents.id", ondelete="CASCADE"), nullable=False, index=True)
+    chunk_index = Column(Integer, nullable=False)
+    text = Column(Text, nullable=False)
+    page_start = Column(Integer, nullable=False, default=0)
+    page_end = Column(Integer, nullable=False, default=0)
+    element_start = Column(Integer, nullable=False, default=0)
+    element_end = Column(Integer, nullable=False, default=0)
+    char_start = Column(Integer, nullable=False, default=0)
+    char_end = Column(Integer, nullable=False, default=0)
+    bboxes = Column(JSONB, nullable=False, default=list)
+    # Stored embedding of the chunk's full text (list[float] as JSON).
+    embedding = Column(JSONB, nullable=True)
+
+    __table_args__ = (
+        UniqueConstraint("document_id", "chunk_index", name="uq_chunks_document_chunk_index"),
+        Index("idx_chunks_document", "document_id"),
+    )
+
+
+def init_db() -> None:
+    """Create tables idempotently. Safe to call on startup every time."""
+    Base.metadata.create_all(engine)
+    # Self-heal newer columns on a pre-existing DB (no migration framework).
+    with engine.connect() as conn:
+        conn.execute(
+            text(
+                "ALTER TABLE chunks ADD COLUMN IF NOT EXISTS embedding JSONB"
+            )
+        )
+        conn.execute(
+            text(
+                "ALTER TABLE documents "
+                "ADD COLUMN IF NOT EXISTS asset_dir TEXT, "
+                "ADD COLUMN IF NOT EXISTS source_type VARCHAR(64), "
+                "ADD COLUMN IF NOT EXISTS media_type VARCHAR(128), "
+                "ADD COLUMN IF NOT EXISTS source_metadata JSONB"
+            )
+        )
+        conn.commit()
+    logger.info("Initialized database schema")
+
+
+def upsert_document_with_chunks(
+    *,
+    document_id: str,
+    file_name: str,
+    markdown: str,
+    source_path: str,
+    source_type: Optional[str],
+    media_type: Optional[str],
+    asset_dir: Optional[str],
+    source_metadata: Optional[Dict[str, Any]],
+    chunks: List[Dict[str, Any]],
+) -> None:
+    """Insert or replace a document and its chunks in one transaction."""
+    session = SessionLocal()
+    try:
+        existing = session.get(DocumentModel, document_id)
+        if existing is not None:
+            existing.file_name = file_name
+            existing.markdown = markdown
+            existing.source_path = source_path
+            existing.source_type = source_type
+            existing.media_type = media_type
+            existing.asset_dir = asset_dir
+            existing.source_metadata = source_metadata or {}
+            existing.updated_at = datetime.utcnow()
+            # Replace chunks wholesale.
+            session.query(ChunkModel).filter(ChunkModel.document_id == document_id).delete()
+        else:
+            session.add(
+                DocumentModel(
+                    id=document_id,
+                    file_name=file_name,
+                    markdown=markdown,
+                    source_path=source_path,
+                    source_type=source_type,
+                    media_type=media_type,
+                    asset_dir=asset_dir,
+                    source_metadata=source_metadata or {},
+                )
+            )
+
+        # Ensure the parent document row exists before inserting chunks.
+        # There is no ORM relationship() linking the models, so SQLAlchemy's
+        # unit of work cannot guarantee the document INSERT is ordered ahead of
+        # the chunk INSERTs; flush explicitly to enforce it.
+        session.flush()
+
+        for chunk in chunks:
+            location = chunk.get("location", {}) or {}
+            page_range = location.get("page_range", [0, 0]) or [0, 0]
+            element_range = location.get("element_range", [0, 0]) or [0, 0]
+            char_range = location.get("char_range", [0, 0]) or [0, 0]
+            session.add(
+                ChunkModel(
+                    id=uuid.uuid4(),
+                    document_id=document_id,
+                    chunk_index=int(chunk.get("index", 0)),
+                    text=str(chunk.get("text", "")),
+                    page_start=int(page_range[0]),
+                    page_end=int(page_range[1]),
+                    element_start=int(element_range[0]),
+                    element_end=int(element_range[1]),
+                    char_start=int(char_range[0]),
+                    char_end=int(char_range[1]),
+                    bboxes=location.get("bboxes", []) or [],
+                    embedding=chunk.get("embedding"),
+                )
+            )
+        session.commit()
+    except Exception:
+        session.rollback()
+        raise
+    finally:
+        session.close()
+
+
+def fetch_document_chunks(document_id: str) -> List[Dict[str, Any]]:
+    """Return persisted chunks for a document, ordered by chunk_index."""
+    session = SessionLocal()
+    try:
+        rows = (
+            session.query(ChunkModel)
+            .filter(ChunkModel.document_id == document_id)
+            .order_by(ChunkModel.chunk_index.asc())
+            .all()
+        )
+        return [_chunk_to_dict(row) for row in rows]
+    finally:
+        session.close()
+
+
+def get_document_record(document_id: str) -> Optional[Dict[str, Any]]:
+    """Return a single document row as a dict, or None."""
+    session = SessionLocal()
+    try:
+        row = session.get(DocumentModel, document_id)
+        if row is None:
+            return None
+        return _document_to_dict(row)
+    finally:
+        session.close()
+
+
+def get_chunk_record(chunk_id: str) -> Optional[Dict[str, Any]]:
+    """Return a single chunk row as a dict, or None."""
+    session = SessionLocal()
+    try:
+        try:
+            key = uuid.UUID(str(chunk_id))
+        except ValueError:
+            return None
+        row = session.get(ChunkModel, key)
+        if row is None:
+            return None
+        return _chunk_to_dict(row)
+    finally:
+        session.close()
+
+
+def list_document_paths(document_id: str) -> List[str]:
+    """Return on-disk paths (source + asset dir) referenced by a document."""
+    session = SessionLocal()
+    try:
+        row = session.get(DocumentModel, document_id)
+        if row is None:
+            return []
+        paths: List[str] = []
+        for value in (row.source_path, row.asset_dir):
+            if value:
+                paths.append(str(value))
+        return paths
+    finally:
+        session.close()
+
+
+def delete_document_record(document_id: str) -> bool:
+    """Delete a document row (chunks cascade). Returns True if a row existed."""
+    session = SessionLocal()
+    try:
+        row = session.get(DocumentModel, document_id)
+        if row is None:
+            return False
+        session.delete(row)
+        session.commit()
+        return True
+    except Exception:
+        session.rollback()
+        raise
+    finally:
+        session.close()
+
+
+def _document_to_dict(row: DocumentModel) -> Dict[str, Any]:
+    metadata = row.source_metadata or {}
+    return {
+        "document_id": row.id,
+        "file_name": row.file_name,
+        "markdown": row.markdown,
+        "source_path": row.source_path,
+        "source_type": row.source_type,
+        "media_type": row.media_type or "application/octet-stream",
+        "asset_dir": row.asset_dir,
+        "source_metadata": metadata,
+        "page_count": int(metadata.get("page_count", 0) or 0),
+        "unreadable_pages": list(metadata.get("unreadable_pages", []) or []),
+        "created_at": row.created_at.isoformat() if row.created_at else None,
+        "updated_at": row.updated_at.isoformat() if row.updated_at else None,
+    }
+
+
+def _chunk_to_dict(row: ChunkModel) -> Dict[str, Any]:
+    return {
+        "chunk_id": str(row.id),
+        "document_id": row.document_id,
+        "chunk_index": row.chunk_index,
+        "index": row.chunk_index,
+        "text": row.text,
+        "location": {
+            "page_range": [row.page_start, row.page_end],
+            "element_range": [row.element_start, row.element_end],
+            "char_range": [row.char_start, row.char_end],
+            "bboxes": row.bboxes or [],
+        },
+        "embedding": row.embedding,
+    }
