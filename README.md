@@ -9,7 +9,9 @@ Nothing is imported from any external project; the folder can be moved anywhere
 and run on its own.
 
 ```
-source ──▶ [Converter] ──▶ Markdown (+elements) ──▶ [SemanticChunker] ──▶ Postgres
+upload ──▶ 202 pending ──▶ [background task] ──▶ Markdown + chunks ──▶ Postgres
+                              │
+source ──▶ [Converter] ──▶ Markdown (+elements) ──▶ [SemanticChunker]
         format-specific (per type)                shared for every format
 ```
 
@@ -26,8 +28,15 @@ source ──▶ [Converter] ──▶ Markdown (+elements) ──▶ [SemanticC
    - **Markdown** (`.md/.markdown`) — passthrough into chunking.
 2. **Chunk + embed** (shared): `SemanticChunker` splits elements on topic shifts
    / headings / size, embedding each chunk via the OpenRouter embeddings API
-   (`EMBEDDING_MODEL`). Embeddings are stored on the `chunks` row.
+   (`EMBEDDING_MODEL`). Embeddings are stored in a native PostgreSQL `vector`
+   column on the `chunks` row.
 3. **Persist**: `documents` + `chunks` rows in PostgreSQL.
+
+Uploads are capped at 10 MiB and PDFs at 20 pages by default. Accepted uploads
+return `202` and run through FastAPI's in-process background tasks. Documents
+move through `pending`, `processing`, `completed`, or `failed`; failed
+ingestions retain their status/error record while all local artifacts are
+removed.
 
 ## Run
 
@@ -38,8 +47,8 @@ cp .env.example .env   # set DATABASE_URL, OPENROUTER_API_KEY, EMBEDDING_MODEL, 
 uvicorn app.main:app --reload --port 8000
 ```
 
-The schema is created (and self-healed) on startup. PostgreSQL must be running
-and reachable at `DATABASE_URL`.
+The schema and `vector` extension are created on startup. PostgreSQL must be
+running, reachable at `DATABASE_URL`, and allow `CREATE EXTENSION vector`.
 
 ### Dev UI (Next.js)
 
@@ -53,23 +62,27 @@ Opens at http://localhost:3000 (API on port 8000; CORS allows localhost:3000).
 
 | Method | Path | Purpose |
 | --- | --- | --- |
-| POST | `/file/upload` | Upload a file, parse + embed chunks, persist. Field: `file` (multipart). 400 unsupported/empty/undecodable; 502 VLM failure. |
+| POST | `/file/upload` | Store and queue a file. Returns 202. Field: `file` (multipart). 413 over 10 MiB; 422 PDF over 20 pages. |
 | DELETE | `/file/delete/{document_id}` | Delete document, chunks (cascade), local assets. |
 | GET | `/file/{document_id}/links` | Issue signed URLs for source + extracted images. `?ttl=`. |
 | GET | `/files/{document_id}/source` | Stream the source (signed). `?exp&sig`. |
 | GET | `/files/{document_id}/images/{filename}` | Stream an extracted PNG (signed). |
 | GET | `/documents` | List all documents (summaries, newest first). |
 | GET | `/documents/{document_id}` | Document record. |
+| GET | `/documents/{document_id}/markdown` | Full converted Markdown. |
 | GET | `/documents/{document_id}/chunks` | All chunks for a document. |
+| GET | `/documents/{document_id}/embeddings` | All chunk IDs/indexes and embeddings for a document. |
 | GET | `/chunks/{chunk_id}` | Single chunk record. |
+| GET | `/chunks/{chunk_id}/embedding` | Single chunk embedding. |
 | GET | `/health` | Health + supported extensions. |
 
 ## Schema
 
-- `documents` — `id`, `file_name`, `markdown`, `source_path`, `source_type`,
-  `media_type`, `asset_dir`, `source_metadata` (JSONB), timestamps.
+- `documents` — `id`, `file_name`, `markdown`, contained artifact paths,
+  ingestion status/failure, `source_type`, `media_type`, `source_metadata`
+  (JSONB), timestamps.
 - `chunks` — `id`, `document_id` (FK, cascade), `chunk_index`, `text`,
-  `page/element/char` ranges, `bboxes` (JSONB), `embedding` (JSONB), unique on
+  `page/element/char` ranges, `bboxes` (JSONB), `embedding` (`vector`), unique on
   `(document_id, chunk_index)`.
 
 No user/organization scoping. No legacy `pdf_path`/`images_dir` columns.

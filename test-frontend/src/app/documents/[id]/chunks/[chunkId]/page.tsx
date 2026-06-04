@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { Card } from "@/components/ui/card";
-import { fetchChunk, fetchDocument } from "@/lib/api";
+import { fetchChunk, fetchChunkEmbedding, fetchDocument } from "@/lib/api";
 import {
   embeddingPreview,
   formatLocationSummary,
@@ -15,9 +15,13 @@ export default async function ChunkPage({ params }: Props) {
   const { id, chunkId } = await params;
 
   let chunkRes;
+  let embeddingRes;
   let fileName = "Document";
   try {
-    chunkRes = await fetchChunk(chunkId);
+    [chunkRes, embeddingRes] = await Promise.all([
+      fetchChunk(chunkId),
+      fetchChunkEmbedding(chunkId),
+    ]);
     if (chunkRes.chunk.document_id !== id) {
       notFound();
     }
@@ -63,7 +67,7 @@ export default async function ChunkPage({ params }: Props) {
 
         <Card title="Embedding">
           <p className="font-mono text-sm text-slate-700">
-            {embeddingPreview(chunk.embedding)}
+            {embeddingPreview(embeddingRes.embedding)}
           </p>
         </Card>
 

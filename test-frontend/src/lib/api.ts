@@ -1,12 +1,15 @@
 import type {
   ApiError,
   ChunkListResponse,
+  ChunkEmbeddingResponse,
   ChunkResponse,
   DocumentListResponse,
   DocumentResponse,
   FileLinksResponse,
   FileUploadResponse,
   HealthResponse,
+  MarkdownResponse,
+  DocumentEmbeddingsResponse,
 } from "./types";
 
 export const API_BASE =
@@ -79,8 +82,28 @@ export async function fetchDocumentChunks(
   return request<ChunkListResponse>(`/api/v1/documents/${documentId}/chunks`);
 }
 
+export async function fetchDocumentMarkdown(
+  documentId: string,
+): Promise<MarkdownResponse> {
+  return request<MarkdownResponse>(`/api/v1/documents/${documentId}/markdown`);
+}
+
+export async function fetchDocumentEmbeddings(
+  documentId: string,
+): Promise<DocumentEmbeddingsResponse> {
+  return request<DocumentEmbeddingsResponse>(
+    `/api/v1/documents/${documentId}/embeddings`,
+  );
+}
+
 export async function fetchChunk(chunkId: string): Promise<ChunkResponse> {
   return request<ChunkResponse>(`/api/v1/chunks/${chunkId}`);
+}
+
+export async function fetchChunkEmbedding(
+  chunkId: string,
+): Promise<ChunkEmbeddingResponse> {
+  return request<ChunkEmbeddingResponse>(`/api/v1/chunks/${chunkId}/embedding`);
 }
 
 export async function fetchFileLinks(

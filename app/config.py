@@ -73,6 +73,8 @@ class Settings:
     # Local working directories (relative paths resolve under the service root).
     document_upload_dir: str = _env("DOCUMENT_UPLOAD_DIR", "data/uploads")
     document_output_dir: str = _env("DOCUMENT_OUTPUT_DIR", "data/output")
+    max_upload_bytes: int = _env_int("MAX_UPLOAD_BYTES", 10 * 1024 * 1024)
+    max_pdf_pages: int = _env_int("MAX_PDF_PAGES", 20)
 
     # Whether to call the OpenRouter VLM to describe images (required for image
     # uploads; optional enrichment for PDF figures).

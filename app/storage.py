@@ -25,6 +25,7 @@ from sqlalchemy import (
     text,
 )
 from sqlalchemy.dialects.postgresql import JSONB, UUID
+from pgvector.sqlalchemy import Vector
 
 from app.db import Base, SessionLocal, engine
 
@@ -38,11 +39,15 @@ class DocumentModel(Base):
 
     id = Column(String, primary_key=True)
     file_name = Column(String, nullable=False)
-    markdown = Column(Text, nullable=False)
-    source_path = Column(Text, nullable=False)
+    markdown = Column(Text, nullable=True)
+    source_path = Column(Text, nullable=True)
+    markdown_path = Column(Text, nullable=True)
+    chunks_path = Column(Text, nullable=True)
     source_type = Column(String(64), nullable=True)
     media_type = Column(String(128), nullable=True)
     asset_dir = Column(Text, nullable=True)
+    status = Column(String(32), nullable=False, default="pending", index=True)
+    failure_message = Column(Text, nullable=True)
     # Folds page_count/unreadable_pages plus per-format extras (width/height...).
     source_metadata = Column(JSONB, nullable=True, default=dict)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
@@ -69,8 +74,7 @@ class ChunkModel(Base):
     char_start = Column(Integer, nullable=False, default=0)
     char_end = Column(Integer, nullable=False, default=0)
     bboxes = Column(JSONB, nullable=False, default=list)
-    # Stored embedding of the chunk's full text (list[float] as JSON).
-    embedding = Column(JSONB, nullable=True)
+    embedding = Column(Vector(), nullable=True)
 
     __table_args__ = (
         UniqueConstraint("document_id", "chunk_index", name="uq_chunks_document_chunk_index"),
@@ -80,25 +84,75 @@ class ChunkModel(Base):
 
 def init_db() -> None:
     """Create tables idempotently. Safe to call on startup every time."""
-    Base.metadata.create_all(engine)
-    # Self-heal newer columns on a pre-existing DB (no migration framework).
     with engine.connect() as conn:
-        conn.execute(
-            text(
-                "ALTER TABLE chunks ADD COLUMN IF NOT EXISTS embedding JSONB"
-            )
-        )
-        conn.execute(
-            text(
-                "ALTER TABLE documents "
-                "ADD COLUMN IF NOT EXISTS asset_dir TEXT, "
-                "ADD COLUMN IF NOT EXISTS source_type VARCHAR(64), "
-                "ADD COLUMN IF NOT EXISTS media_type VARCHAR(128), "
-                "ADD COLUMN IF NOT EXISTS source_metadata JSONB"
-            )
-        )
+        conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
         conn.commit()
+    Base.metadata.create_all(engine)
     logger.info("Initialized database schema")
+
+
+def create_pending_document(
+    *,
+    document_id: str,
+    file_name: str,
+    source_path: str,
+    source_type: Optional[str],
+    media_type: Optional[str],
+) -> None:
+    session = SessionLocal()
+    try:
+        session.add(
+            DocumentModel(
+                id=document_id,
+                file_name=file_name,
+                source_path=source_path,
+                source_type=source_type,
+                media_type=media_type,
+                status="pending",
+                source_metadata={},
+            )
+        )
+        session.commit()
+    except Exception:
+        session.rollback()
+        raise
+    finally:
+        session.close()
+
+
+def mark_document_processing(document_id: str) -> bool:
+    return _update_document_status(document_id, status="processing", failure_message=None)
+
+
+def mark_document_failed(document_id: str, failure_message: str) -> None:
+    _update_document_status(
+        document_id,
+        status="failed",
+        failure_message=failure_message,
+        source_path=None,
+        markdown_path=None,
+        chunks_path=None,
+        asset_dir=None,
+    )
+
+
+def _update_document_status(document_id: str, *, status: str, **values: Any) -> bool:
+    session = SessionLocal()
+    try:
+        row = session.get(DocumentModel, document_id)
+        if row is None:
+            return False
+        row.status = status
+        row.updated_at = datetime.utcnow()
+        for key, value in values.items():
+            setattr(row, key, value)
+        session.commit()
+        return True
+    except Exception:
+        session.rollback()
+        raise
+    finally:
+        session.close()
 
 
 def upsert_document_with_chunks(
@@ -107,6 +161,8 @@ def upsert_document_with_chunks(
     file_name: str,
     markdown: str,
     source_path: str,
+    markdown_path: str,
+    chunks_path: str,
     source_type: Optional[str],
     media_type: Optional[str],
     asset_dir: Optional[str],
@@ -121,26 +177,19 @@ def upsert_document_with_chunks(
             existing.file_name = file_name
             existing.markdown = markdown
             existing.source_path = source_path
+            existing.markdown_path = markdown_path
+            existing.chunks_path = chunks_path
             existing.source_type = source_type
             existing.media_type = media_type
             existing.asset_dir = asset_dir
             existing.source_metadata = source_metadata or {}
+            existing.status = "completed"
+            existing.failure_message = None
             existing.updated_at = datetime.utcnow()
             # Replace chunks wholesale.
             session.query(ChunkModel).filter(ChunkModel.document_id == document_id).delete()
         else:
-            session.add(
-                DocumentModel(
-                    id=document_id,
-                    file_name=file_name,
-                    markdown=markdown,
-                    source_path=source_path,
-                    source_type=source_type,
-                    media_type=media_type,
-                    asset_dir=asset_dir,
-                    source_metadata=source_metadata or {},
-                )
-            )
+            raise RuntimeError(f"Document {document_id} was deleted during ingestion")
 
         # Ensure the parent document row exists before inserting chunks.
         # There is no ORM relationship() linking the models, so SQLAlchemy's
@@ -177,7 +226,7 @@ def upsert_document_with_chunks(
         session.close()
 
 
-def fetch_document_chunks(document_id: str) -> List[Dict[str, Any]]:
+def fetch_document_chunks(document_id: str, *, include_embedding: bool = False) -> List[Dict[str, Any]]:
     """Return persisted chunks for a document, ordered by chunk_index."""
     session = SessionLocal()
     try:
@@ -187,7 +236,7 @@ def fetch_document_chunks(document_id: str) -> List[Dict[str, Any]]:
             .order_by(ChunkModel.chunk_index.asc())
             .all()
         )
-        return [_chunk_to_dict(row) for row in rows]
+        return [_chunk_to_dict(row, include_embedding=include_embedding) for row in rows]
     finally:
         session.close()
 
@@ -211,19 +260,19 @@ def list_document_summaries() -> List[Dict[str, Any]]:
         session.close()
 
 
-def get_document_record(document_id: str) -> Optional[Dict[str, Any]]:
+def get_document_record(document_id: str, *, include_paths: bool = False) -> Optional[Dict[str, Any]]:
     """Return a single document row as a dict, or None."""
     session = SessionLocal()
     try:
         row = session.get(DocumentModel, document_id)
         if row is None:
             return None
-        return _document_to_dict(row)
+        return _document_to_dict(row, include_paths=include_paths)
     finally:
         session.close()
 
 
-def get_chunk_record(chunk_id: str) -> Optional[Dict[str, Any]]:
+def get_chunk_record(chunk_id: str, *, include_embedding: bool = False) -> Optional[Dict[str, Any]]:
     """Return a single chunk row as a dict, or None."""
     session = SessionLocal()
     try:
@@ -234,7 +283,7 @@ def get_chunk_record(chunk_id: str) -> Optional[Dict[str, Any]]:
         row = session.get(ChunkModel, key)
         if row is None:
             return None
-        return _chunk_to_dict(row)
+        return _chunk_to_dict(row, include_embedding=include_embedding)
     finally:
         session.close()
 
@@ -247,7 +296,7 @@ def list_document_paths(document_id: str) -> List[str]:
         if row is None:
             return []
         paths: List[str] = []
-        for value in (row.source_path, row.asset_dir):
+        for value in (row.source_path, row.markdown_path, row.chunks_path, row.asset_dir):
             if value:
                 paths.append(str(value))
         return paths
@@ -280,32 +329,43 @@ def _document_summary_to_dict(row: DocumentModel, chunk_count: int) -> Dict[str,
         "source_type": row.source_type,
         "media_type": row.media_type or "application/octet-stream",
         "chunk_count": chunk_count,
+        "status": row.status,
+        "failure_message": row.failure_message,
         "page_count": int(metadata.get("page_count", 0) or 0),
         "created_at": row.created_at.isoformat() if row.created_at else None,
         "updated_at": row.updated_at.isoformat() if row.updated_at else None,
     }
 
 
-def _document_to_dict(row: DocumentModel) -> Dict[str, Any]:
+def _document_to_dict(row: DocumentModel, *, include_paths: bool = False) -> Dict[str, Any]:
     metadata = row.source_metadata or {}
-    return {
+    result = {
         "document_id": row.id,
         "file_name": row.file_name,
-        "markdown": row.markdown,
-        "source_path": row.source_path,
         "source_type": row.source_type,
         "media_type": row.media_type or "application/octet-stream",
-        "asset_dir": row.asset_dir,
         "source_metadata": metadata,
+        "status": row.status,
+        "failure_message": row.failure_message,
         "page_count": int(metadata.get("page_count", 0) or 0),
         "unreadable_pages": list(metadata.get("unreadable_pages", []) or []),
         "created_at": row.created_at.isoformat() if row.created_at else None,
         "updated_at": row.updated_at.isoformat() if row.updated_at else None,
     }
+    if include_paths:
+        result.update(
+            {
+                "source_path": row.source_path,
+                "markdown_path": row.markdown_path,
+                "chunks_path": row.chunks_path,
+                "asset_dir": row.asset_dir,
+            }
+        )
+    return result
 
 
-def _chunk_to_dict(row: ChunkModel) -> Dict[str, Any]:
-    return {
+def _chunk_to_dict(row: ChunkModel, *, include_embedding: bool = False) -> Dict[str, Any]:
+    result = {
         "chunk_id": str(row.id),
         "document_id": row.document_id,
         "chunk_index": row.chunk_index,
@@ -317,5 +377,36 @@ def _chunk_to_dict(row: ChunkModel) -> Dict[str, Any]:
             "char_range": [row.char_start, row.char_end],
             "bboxes": row.bboxes or [],
         },
-        "embedding": row.embedding,
     }
+    if include_embedding:
+        result["embedding"] = (
+            [float(value) for value in row.embedding]
+            if row.embedding is not None
+            else None
+        )
+    return result
+
+
+def get_document_markdown(document_id: str) -> Optional[str]:
+    session = SessionLocal()
+    try:
+        row = session.get(DocumentModel, document_id)
+        return row.markdown if row is not None else None
+    finally:
+        session.close()
+
+
+def get_chunk_embedding(chunk_id: str) -> Optional[Dict[str, Any]]:
+    return get_chunk_record(chunk_id, include_embedding=True)
+
+
+def get_document_embeddings(document_id: str) -> List[Dict[str, Any]]:
+    chunks = fetch_document_chunks(document_id, include_embedding=True)
+    return [
+        {
+            "chunk_id": chunk["chunk_id"],
+            "chunk_index": chunk["chunk_index"],
+            "embedding": chunk.get("embedding"),
+        }
+        for chunk in chunks
+    ]

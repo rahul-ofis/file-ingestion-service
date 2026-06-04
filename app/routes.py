@@ -7,7 +7,6 @@ persist documents + chunks. No memory/MemBrain ingestion, no auth, no scoping.
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import re
 import time
@@ -15,7 +14,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import List, Optional
 
-from fastapi import APIRouter, File, Form, HTTPException, Query, UploadFile
+from fastapi import APIRouter, BackgroundTasks, File, HTTPException, Query, UploadFile, status
 from fastapi import Request as FastAPIRequest
 from fastapi.responses import FileResponse
 
@@ -29,26 +28,29 @@ from app.file_signing import (
 )
 from app.ingestion import (
     DocumentIngestionError,
+    PdfPageLimitError,
+    UploadTooLargeError,
     chunk_converted_source,
     convert_source,
     delete_document_files,
+    expected_document_paths,
     save_upload,
+    validate_pdf_page_limit,
+    resolve_storage_path,
 )
-from app.parsing import UnsupportedSourceError
-from app.parsing.converters import (
-    ImageConversionError,
-    ImageDecodeError,
-    MarkdownSourceError,
-)
+from app.parsing import UnsupportedSourceError, resolve_converter
 from app.schemas import (
     ChunkListResponse,
     ChunkResponse,
+    ChunkEmbeddingResponse,
+    DocumentEmbeddingsResponse,
     DocumentListResponse,
     DocumentResponse,
     DocumentSummary,
     FileDeleteResponse,
     FileLinksResponse,
     FileUploadResponse,
+    MarkdownResponse,
     SignedImageUrl,
 )
 
@@ -63,10 +65,7 @@ def _service_root() -> Path:
 
 
 def _resolve_stored_path(value: str) -> Path:
-    path = Path(value)
-    if path.is_absolute():
-        return path.resolve()
-    return (_service_root() / path).resolve()
+    return resolve_storage_path(value)
 
 
 def _iso_utc_from_unix(ts: int) -> str:
@@ -78,81 +77,112 @@ def _internal_server_error(action: str, exc: Exception) -> HTTPException:
     return HTTPException(status_code=500, detail=f"Error while {action}: {exc}")
 
 
-@router.post("/file/upload", response_model=FileUploadResponse)
-async def upload_file(
-    file: UploadFile = File(...),
-):
-    """Upload a source file, parse semantic chunks, and persist them.
-
-    Supported formats are resolved via the converter registry (PDF, image,
-    Markdown). The pipeline runs in two stages: a format-specific converter
-    (source -> Markdown) then the shared chunker (Markdown/elements -> chunks).
-    """
+def _process_document(
+    document_id: str,
+    stored_source_path: Path,
+    filename: str,
+    mime: Optional[str],
+) -> None:
+    """Run ingestion after the upload response has been returned."""
+    cleanup_paths = expected_document_paths(stored_source_path)
     try:
-        if not file.filename:
-            raise HTTPException(status_code=400, detail="file must include a filename")
-
-        file_bytes = await file.read()
-        if not file_bytes:
-            raise HTTPException(status_code=400, detail="Uploaded file is empty")
-
-        doc_id, stored_source_path = await asyncio.to_thread(save_upload, file.filename, file_bytes)
-        try:
-            converted = await asyncio.to_thread(
-                convert_source,
-                stored_source_path,
-                filename=file.filename,
-                mime=file.content_type,
-            )
-        except (UnsupportedSourceError, MarkdownSourceError) as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-        except ImageDecodeError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-        except ImageConversionError as exc:
-            raise HTTPException(status_code=502, detail=str(exc)) from exc
-
-        parsed_document = await asyncio.to_thread(
-            chunk_converted_source,
+        if not storage.mark_document_processing(document_id):
+            delete_document_files(cleanup_paths)
+            return
+        converted = convert_source(stored_source_path, filename=filename, mime=mime)
+        parsed_document = chunk_converted_source(
             converted,
             source_path=stored_source_path,
-            filename=Path(file.filename).name,
+            filename=Path(filename).name,
         )
         parsed_chunks = parsed_document.get("chunks", [])
-        if len(parsed_chunks) == 0:
-            raise HTTPException(status_code=400, detail="No semantic chunks were produced from uploaded file")
+        if not parsed_chunks:
+            raise DocumentIngestionError("No semantic chunks were produced from uploaded file")
 
-        await asyncio.to_thread(
-            storage.upsert_document_with_chunks,
-            document_id=doc_id,
+        storage.upsert_document_with_chunks(
+            document_id=document_id,
             file_name=parsed_document["file_name"],
             markdown=parsed_document["markdown"],
             source_path=parsed_document["source_path"],
+            markdown_path=str(parsed_document["markdown_path"].relative_to(_service_root())),
+            chunks_path=str(parsed_document["chunks_path"].relative_to(_service_root())),
             source_type=parsed_document["source_type"],
             media_type=parsed_document["media_type"],
             asset_dir=parsed_document.get("asset_dir"),
             source_metadata=parsed_document.get("source_metadata"),
             chunks=parsed_chunks,
         )
+    except Exception as exc:
+        logger.exception("Background ingestion failed for document %s", document_id)
+        delete_document_files(cleanup_paths)
+        try:
+            storage.mark_document_failed(document_id, str(exc))
+        except Exception:
+            logger.exception("Could not mark document %s as failed", document_id)
 
-        persisted = await asyncio.to_thread(storage.fetch_document_chunks, doc_id)
-        if not persisted:
-            raise HTTPException(status_code=500, detail="Document chunks were not persisted")
+
+@router.post(
+    "/file/upload",
+    response_model=FileUploadResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+async def upload_file(
+    background_tasks: BackgroundTasks,
+    file: UploadFile = File(...),
+):
+    """Store a bounded upload and queue its ingestion in-process."""
+    stored_source_path: Path | None = None
+    try:
+        if not file.filename:
+            raise HTTPException(status_code=400, detail="file must include a filename")
+        try:
+            converter = resolve_converter(file.filename, file.content_type)
+        except UnsupportedSourceError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        doc_id, stored_source_path = await save_upload(file.filename, file)
+        if converter.source_type == "pdf":
+            await asyncio.to_thread(validate_pdf_page_limit, stored_source_path)
+
+        media_type = converter.media_type(stored_source_path)
+        await asyncio.to_thread(
+            storage.create_pending_document,
+            document_id=doc_id,
+            file_name=Path(file.filename).name,
+            source_path=str(stored_source_path.relative_to(_service_root())),
+            source_type=converter.source_type,
+            media_type=media_type,
+        )
+        background_tasks.add_task(
+            _process_document,
+            doc_id,
+            stored_source_path,
+            file.filename,
+            file.content_type,
+        )
 
         return FileUploadResponse(
             document_id=doc_id,
-            file_name=parsed_document["file_name"],
-            chunk_count=len(persisted),
-            chunk_ids=[str(chunk["chunk_id"]) for chunk in persisted],
-            source_path=parsed_document["source_path"],
-            source_type=parsed_document["source_type"],
-            media_type=parsed_document["media_type"],
-            asset_dir=parsed_document.get("asset_dir"),
+            file_name=Path(file.filename).name,
+            status="pending",
+            source_type=converter.source_type,
+            media_type=media_type,
         )
+    except UploadTooLargeError as exc:
+        raise HTTPException(status_code=413, detail=str(exc)) from exc
+    except PdfPageLimitError as exc:
+        if stored_source_path is not None:
+            await asyncio.to_thread(delete_document_files, expected_document_paths(stored_source_path))
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except DocumentIngestionError as exc:
+        if stored_source_path is not None:
+            await asyncio.to_thread(delete_document_files, expected_document_paths(stored_source_path))
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     except HTTPException:
         raise
-    except DocumentIngestionError as e:
-        raise HTTPException(status_code=500, detail=str(e)) from e
     except Exception as e:
+        if stored_source_path is not None:
+            await asyncio.to_thread(delete_document_files, expected_document_paths(stored_source_path))
         raise _internal_server_error("uploading file and persisting chunks", e)
 
 
@@ -161,6 +191,12 @@ async def delete_file(document_id: str):
     """Delete a document, its chunks (cascade), and local assets."""
     try:
         paths = await asyncio.to_thread(storage.list_document_paths, document_id)
+        if paths:
+            try:
+                source_path = _resolve_stored_path(paths[0])
+                paths.extend(expected_document_paths(source_path))
+            except DocumentIngestionError:
+                logger.error("Stored source path is unsafe for document %s", document_id)
         deleted = await asyncio.to_thread(storage.delete_document_record, document_id)
         if not deleted:
             raise HTTPException(status_code=404, detail="Document not found")
@@ -183,9 +219,13 @@ async def issue_file_links(
 ):
     """Issue short-lived signed URLs for the document source and extracted images."""
     try:
-        document = await asyncio.to_thread(storage.get_document_record, document_id)
+        document = await asyncio.to_thread(
+            storage.get_document_record, document_id, include_paths=True
+        )
         if not document:
             raise HTTPException(status_code=404, detail="Document not found")
+        if not document.get("source_path"):
+            raise HTTPException(status_code=409, detail="Document source is unavailable")
 
         expires_in = int(ttl)
         exp = int(time.time()) + expires_in
@@ -264,7 +304,9 @@ async def stream_document_source(
         if verify_result != "ok":
             raise HTTPException(status_code=403, detail={"error": "invalid_signature"})
 
-        document = await asyncio.to_thread(storage.get_document_record, document_id)
+        document = await asyncio.to_thread(
+            storage.get_document_record, document_id, include_paths=True
+        )
         if not document:
             raise HTTPException(status_code=404, detail="Document not found")
 
@@ -318,7 +360,9 @@ async def stream_document_image(
         if verify_result != "ok":
             raise HTTPException(status_code=403, detail={"error": "invalid_signature"})
 
-        document = await asyncio.to_thread(storage.get_document_record, document_id)
+        document = await asyncio.to_thread(
+            storage.get_document_record, document_id, include_paths=True
+        )
         if not document:
             raise HTTPException(status_code=404, detail="Document not found")
 
@@ -394,6 +438,56 @@ async def list_document_chunks(document_id: str):
         raise _internal_server_error(f"listing chunks for document {document_id}", e)
 
 
+@router.get("/documents/{document_id}/markdown", response_model=MarkdownResponse)
+async def get_document_markdown(document_id: str):
+    """Return converted Markdown separately from document metadata."""
+    try:
+        document = await asyncio.to_thread(storage.get_document_record, document_id)
+        if not document:
+            raise HTTPException(status_code=404, detail=f"Document {document_id} not found")
+        if document.get("status") != "completed":
+            raise HTTPException(
+                status_code=409,
+                detail=f"Document ingestion is {document.get('status')}",
+            )
+        markdown = await asyncio.to_thread(storage.get_document_markdown, document_id)
+        if markdown is None:
+            raise HTTPException(status_code=404, detail="Document Markdown not found")
+        return MarkdownResponse(status="success", document_id=document_id, markdown=markdown)
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise _internal_server_error(f"fetching Markdown for document {document_id}", e)
+
+
+@router.get(
+    "/documents/{document_id}/embeddings",
+    response_model=DocumentEmbeddingsResponse,
+)
+async def get_document_embeddings(document_id: str):
+    """Return all chunk embeddings for a document."""
+    try:
+        document = await asyncio.to_thread(storage.get_document_record, document_id)
+        if not document:
+            raise HTTPException(status_code=404, detail=f"Document {document_id} not found")
+        if document.get("status") != "completed":
+            raise HTTPException(
+                status_code=409,
+                detail=f"Document ingestion is {document.get('status')}",
+            )
+        embeddings = await asyncio.to_thread(storage.get_document_embeddings, document_id)
+        return DocumentEmbeddingsResponse(
+            status="success",
+            document_id=document_id,
+            embedding_count=len(embeddings),
+            embeddings=embeddings,
+        )
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise _internal_server_error(f"fetching embeddings for document {document_id}", e)
+
+
 @router.get("/chunks/{chunk_id}", response_model=ChunkResponse)
 async def get_chunk_by_id(chunk_id: str):
     """Fetch a persisted chunk record by chunk_id."""
@@ -406,3 +500,23 @@ async def get_chunk_by_id(chunk_id: str):
         raise
     except Exception as e:
         raise _internal_server_error(f"fetching chunk {chunk_id}", e)
+
+
+@router.get("/chunks/{chunk_id}/embedding", response_model=ChunkEmbeddingResponse)
+async def get_chunk_embedding(chunk_id: str):
+    """Return one chunk's embedding separately from its text response."""
+    try:
+        chunk = await asyncio.to_thread(storage.get_chunk_embedding, chunk_id)
+        if not chunk:
+            raise HTTPException(status_code=404, detail=f"Chunk {chunk_id} not found")
+        return ChunkEmbeddingResponse(
+            status="success",
+            chunk_id=chunk["chunk_id"],
+            document_id=chunk["document_id"],
+            chunk_index=chunk["chunk_index"],
+            embedding=chunk.get("embedding"),
+        )
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise _internal_server_error(f"fetching embedding for chunk {chunk_id}", e)

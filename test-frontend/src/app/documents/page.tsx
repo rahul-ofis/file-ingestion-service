@@ -68,6 +68,7 @@ export default async function DocumentsPage() {
                   <th className="pb-3 pr-4 font-medium">File</th>
                   <th className="pb-3 pr-4 font-medium">Type</th>
                   <th className="pb-3 pr-4 font-medium">Chunks</th>
+                  <th className="pb-3 pr-4 font-medium">Status</th>
                   <th className="pb-3 pr-4 font-medium">Uploaded</th>
                   <th className="pb-3 font-medium" />
                 </tr>
@@ -87,6 +88,9 @@ export default async function DocumentsPage() {
                       {doc.source_type ?? "—"}
                     </td>
                     <td className="py-3 pr-4">{doc.chunk_count}</td>
+                    <td className="py-3 pr-4 capitalize text-slate-600">
+                      {doc.status}
+                    </td>
                     <td className="py-3 pr-4 text-slate-600">
                       {formatDate(doc.created_at)}
                     </td>

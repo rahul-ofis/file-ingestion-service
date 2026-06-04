@@ -6,12 +6,9 @@ export type HealthResponse = {
 export type FileUploadResponse = {
   document_id: string;
   file_name: string;
-  chunk_count: number;
-  chunk_ids: string[];
-  source_path: string;
+  status: string;
   source_type: string;
   media_type: string;
-  asset_dir?: string | null;
 };
 
 export type FileLinksResponse = {
@@ -29,6 +26,8 @@ export type DocumentSummary = {
   source_type: string | null;
   media_type: string;
   chunk_count: number;
+  status: string;
+  failure_message: string | null;
   page_count: number;
   created_at: string | null;
   updated_at: string | null;
@@ -43,12 +42,11 @@ export type DocumentListResponse = {
 export type DocumentRecord = {
   document_id: string;
   file_name: string;
-  markdown: string;
-  source_path: string;
   source_type: string | null;
   media_type: string;
-  asset_dir: string | null;
   source_metadata: Record<string, unknown>;
+  status: string;
+  failure_message: string | null;
   page_count: number;
   unreadable_pages: number[];
   created_at: string | null;
@@ -69,7 +67,6 @@ export type ChunkRecord = {
   index: number;
   text: string;
   location: ChunkLocation;
-  embedding: number[] | null;
 };
 
 export type DocumentResponse = {
@@ -91,4 +88,29 @@ export type ChunkResponse = {
 
 export type ApiError = {
   detail: string | { error?: string };
+};
+
+export type MarkdownResponse = {
+  status: string;
+  document_id: string;
+  markdown: string;
+};
+
+export type ChunkEmbeddingResponse = {
+  status: string;
+  chunk_id: string;
+  document_id: string;
+  chunk_index: number;
+  embedding: number[] | null;
+};
+
+export type DocumentEmbeddingsResponse = {
+  status: string;
+  document_id: string;
+  embedding_count: number;
+  embeddings: {
+    chunk_id: string;
+    chunk_index: number;
+    embedding: number[] | null;
+  }[];
 };

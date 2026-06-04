@@ -19,6 +19,9 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 from uuid import uuid4
 
+import fitz
+from fastapi import UploadFile
+
 from app.config import settings
 from app.parsing import (
     ConvertedSource,
@@ -34,37 +37,103 @@ class DocumentIngestionError(RuntimeError):
     """Raised when parsing or ingestion fails."""
 
 
+class UploadTooLargeError(DocumentIngestionError):
+    """Raised when an upload exceeds the configured byte limit."""
+
+
+class PdfPageLimitError(DocumentIngestionError):
+    """Raised when a PDF exceeds the configured page limit."""
+
+
+class UnsafeStoragePathError(DocumentIngestionError):
+    """Raised when a stored path escapes configured storage roots."""
+
+
 def _service_root() -> Path:
     # app/ -> file-ingestion-service/
     return Path(__file__).resolve().parents[1]
 
 
-def _resolve_path(value: str) -> Path:
+def _configured_storage_roots() -> list[Path]:
+    service_root = _service_root()
+    roots: list[Path] = []
+    for value in (settings.document_upload_dir, settings.document_output_dir):
+        path = Path(value)
+        if path.is_absolute():
+            raise UnsafeStoragePathError("Configured storage roots must be relative")
+        resolved = (service_root / path).resolve()
+        if resolved != service_root and service_root not in resolved.parents:
+            raise UnsafeStoragePathError(
+                f"Configured storage root escapes the service root: {value}"
+            )
+        roots.append(resolved)
+    return roots
+
+
+def resolve_storage_path(value: str) -> Path:
     path = Path(value)
     if path.is_absolute():
-        return path
-    return (_service_root() / path).resolve()
+        raise UnsafeStoragePathError("Storage paths must be relative to the service root")
+    resolved = (_service_root() / path).resolve()
+    allowed_roots = _configured_storage_roots()
+    if not any(resolved == root or root in resolved.parents for root in allowed_roots):
+        raise UnsafeStoragePathError(f"Storage path escapes configured roots: {value}")
+    return resolved
 
 
 def _relative_to_service(path: Path) -> str:
     resolved = path.resolve()
     try:
-        return str(resolved.relative_to(_service_root()))
-    except ValueError:
-        return str(resolved)
+        relative = resolved.relative_to(_service_root())
+    except ValueError as exc:
+        raise UnsafeStoragePathError(f"Path escapes the service root: {path}") from exc
+    resolve_storage_path(str(relative))
+    return str(relative)
 
 
-def save_upload(file_name: str, file_bytes: bytes, document_id: Optional[str] = None) -> tuple[str, Path]:
-    """Persist an uploaded source file to local disk and return (id, abs path)."""
+async def save_upload(
+    file_name: str,
+    upload: UploadFile,
+    document_id: Optional[str] = None,
+) -> tuple[str, Path]:
+    """Stream an upload to disk while enforcing the configured byte limit."""
     doc_id = document_id or str(uuid4())
-    upload_dir = _resolve_path(settings.document_upload_dir)
+    upload_dir = resolve_storage_path(settings.document_upload_dir)
     upload_dir.mkdir(parents=True, exist_ok=True)
 
     safe_name = Path(file_name).name
     final_name = f"{doc_id}_{safe_name}"
     target_path = upload_dir / final_name
-    target_path.write_bytes(file_bytes)
+    total = 0
+    try:
+        with target_path.open("wb") as destination:
+            while chunk := await upload.read(1024 * 1024):
+                total += len(chunk)
+                if total > settings.max_upload_bytes:
+                    raise UploadTooLargeError(
+                        f"Upload exceeds the {settings.max_upload_bytes // (1024 * 1024)} MiB limit"
+                    )
+                destination.write(chunk)
+    except Exception:
+        target_path.unlink(missing_ok=True)
+        raise
+    if total == 0:
+        target_path.unlink(missing_ok=True)
+        raise DocumentIngestionError("Uploaded file is empty")
     return doc_id, target_path
+
+
+def validate_pdf_page_limit(source_path: Path) -> None:
+    """Reject PDFs exceeding the configured page limit before queueing work."""
+    try:
+        with fitz.open(source_path) as document:
+            page_count = document.page_count
+    except Exception as exc:
+        raise DocumentIngestionError(f"Could not open PDF: {exc}") from exc
+    if page_count > settings.max_pdf_pages:
+        raise PdfPageLimitError(
+            f"PDF has {page_count} pages; the maximum is {settings.max_pdf_pages}"
+        )
 
 
 def convert_source(source_path: Path, *, filename: str, mime: Optional[str] = None) -> ConvertedSource:
@@ -74,7 +143,7 @@ def convert_source(source_path: Path, *, filename: str, mime: Optional[str] = No
         parsing.UnsupportedSourceError: the file type has no registered converter
             (the caller maps this to an HTTP 400).
     """
-    output_dir = _resolve_path(settings.document_output_dir)
+    output_dir = resolve_storage_path(settings.document_output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
 
     converter = resolve_converter(filename, mime)
@@ -97,7 +166,7 @@ def chunk_converted_source(
     elements from the Markdown so layout-less formats flow through the same
     chunker. Returns the dict shape the upload route consumes.
     """
-    output_dir = _resolve_path(settings.document_output_dir)
+    output_dir = resolve_storage_path(settings.document_output_dir)
     chunks_dir = output_dir / "chunks"
     chunks_dir.mkdir(parents=True, exist_ok=True)
 
@@ -144,21 +213,33 @@ def chunk_converted_source(
     }
 
 
+def expected_document_paths(source_path: Path) -> List[str]:
+    """Return all artifact locations that may be produced for a saved source."""
+    safe_stem = "".join(
+        char if char.isalnum() or char in {"-", "_"} else "_"
+        for char in source_path.stem
+    ).strip("_") or "document"
+    output_dir = resolve_storage_path(settings.document_output_dir)
+    return [
+        _relative_to_service(source_path),
+        _relative_to_service(output_dir / "content" / f"{safe_stem}.md"),
+        _relative_to_service(output_dir / "chunks" / f"{safe_stem}.json"),
+        _relative_to_service(output_dir / "images" / safe_stem),
+    ]
+
+
 def delete_document_files(paths: List[str]) -> None:
-    """Delete known document assets referenced by stored paths."""
-    root = _service_root()
+    """Delete document artifacts only when they are inside configured roots."""
     for stored in paths:
         if not stored:
             continue
-        candidate = Path(stored)
-        if not candidate.is_absolute():
-            candidate = (root / candidate).resolve()
-        else:
-            candidate = candidate.resolve()
         try:
+            candidate = resolve_storage_path(stored)
             if candidate.is_dir():
                 shutil.rmtree(candidate, ignore_errors=True)
             elif candidate.exists():
                 candidate.unlink(missing_ok=True)
+        except UnsafeStoragePathError:
+            logger.error("Refusing to delete unsafe document path: %s", stored)
         except Exception:
-            logger.warning("Failed to remove document asset: %s", candidate, exc_info=True)
+            logger.warning("Failed to remove document asset: %s", stored, exc_info=True)

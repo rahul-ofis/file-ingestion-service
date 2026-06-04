@@ -3,6 +3,7 @@ import { notFound } from "next/navigation";
 import { ChunkList } from "@/components/chunk-list";
 import { DeleteDocumentButton } from "@/components/delete-document-button";
 import { MarkdownPreview } from "@/components/markdown-preview";
+import { IngestionStatus } from "@/components/ingestion-status";
 import { SignedLinksPanel } from "@/components/signed-links-panel";
 import { Card } from "@/components/ui/card";
 import {
@@ -54,6 +55,10 @@ export default async function DocumentPage({ params }: Props) {
       </div>
 
       <div className="space-y-6">
+        <IngestionStatus
+          status={doc.status}
+          failureMessage={doc.failure_message}
+        />
         <Card title="Metadata">
           <dl className="grid gap-3 text-sm sm:grid-cols-2">
             <div>
@@ -69,6 +74,10 @@ export default async function DocumentPage({ params }: Props) {
             <div>
               <dt className="text-slate-500">Pages</dt>
               <dd className="font-medium text-slate-900">{doc.page_count || "—"}</dd>
+            </div>
+            <div>
+              <dt className="text-slate-500">Status</dt>
+              <dd className="font-medium capitalize text-slate-900">{doc.status}</dd>
             </div>
             <div>
               <dt className="text-slate-500">Chunks</dt>
@@ -97,23 +106,27 @@ export default async function DocumentPage({ params }: Props) {
           </dl>
         </Card>
 
-        <Card title="Converted markdown">
-          <MarkdownPreview markdown={doc.markdown} />
-        </Card>
+        {doc.status === "completed" && (
+          <>
+            <Card title="Converted markdown">
+              <MarkdownPreview documentId={doc.document_id} />
+            </Card>
 
-        <Card
-          title="Signed file links"
-          description="Short-lived URLs to download the original source and extracted images."
-        >
-          <SignedLinksPanel documentId={doc.document_id} />
-        </Card>
+            <Card
+              title="Signed file links"
+              description="Short-lived URLs to download the original source and extracted images."
+            >
+              <SignedLinksPanel documentId={doc.document_id} />
+            </Card>
 
-        <Card
-          title="Semantic chunks"
-          description="Ordered chunks with location metadata and embeddings."
-        >
-          <ChunkList documentId={doc.document_id} chunks={chunks} />
-        </Card>
+            <Card
+              title="Semantic chunks"
+              description="Ordered chunk text and location metadata."
+            >
+              <ChunkList documentId={doc.document_id} chunks={chunks} />
+            </Card>
+          </>
+        )}
       </div>
     </div>
   );

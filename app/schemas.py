@@ -10,12 +10,9 @@ from pydantic import BaseModel
 class FileUploadResponse(BaseModel):
     document_id: str
     file_name: str
-    chunk_count: int
-    chunk_ids: List[str]
-    source_path: str
+    status: str
     source_type: str
     media_type: str
-    asset_dir: Optional[str] = None
 
 
 class FileDeleteResponse(BaseModel):
@@ -43,6 +40,8 @@ class DocumentSummary(BaseModel):
     source_type: Optional[str] = None
     media_type: str
     chunk_count: int
+    status: str
+    failure_message: Optional[str] = None
     page_count: int = 0
     created_at: Optional[str] = None
     updated_at: Optional[str] = None
@@ -69,3 +68,24 @@ class ChunkListResponse(BaseModel):
     document_id: str
     chunk_count: int
     chunks: List[Dict[str, Any]]
+
+
+class MarkdownResponse(BaseModel):
+    status: str
+    document_id: str
+    markdown: str
+
+
+class ChunkEmbeddingResponse(BaseModel):
+    status: str
+    chunk_id: str
+    document_id: str
+    chunk_index: int
+    embedding: Optional[List[float]] = None
+
+
+class DocumentEmbeddingsResponse(BaseModel):
+    status: str
+    document_id: str
+    embedding_count: int
+    embeddings: List[Dict[str, Any]]
