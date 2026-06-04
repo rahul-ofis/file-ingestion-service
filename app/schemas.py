@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class FileUploadResponse(BaseModel):
@@ -41,6 +41,11 @@ class DocumentSummary(BaseModel):
     media_type: str
     chunk_count: int
     status: str
+    ingestion_stage: Optional[str] = None
+    completed_stages: List[str] = Field(default_factory=list)
+    status_message: Optional[str] = None
+    failure_code: Optional[str] = None
+    failure_stage: Optional[str] = None
     failure_message: Optional[str] = None
     page_count: int = 0
     created_at: Optional[str] = None
@@ -89,3 +94,25 @@ class DocumentEmbeddingsResponse(BaseModel):
     document_id: str
     embedding_count: int
     embeddings: List[Dict[str, Any]]
+
+
+class IngestionProgress(BaseModel):
+    current: Optional[int] = None
+    total: Optional[int] = None
+    unit: Optional[str] = None
+    percent: Optional[int] = None
+
+
+class IngestionStatusResponse(BaseModel):
+    document_id: str
+    status: str
+    stage: Optional[str] = None
+    completed_stages: List[str] = Field(default_factory=list)
+    message: Optional[str] = None
+    progress: IngestionProgress
+    failure_code: Optional[str] = None
+    failure_stage: Optional[str] = None
+    failure_message: Optional[str] = None
+    started_at: Optional[str] = None
+    updated_at: Optional[str] = None
+    completed_at: Optional[str] = None

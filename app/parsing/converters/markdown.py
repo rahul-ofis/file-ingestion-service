@@ -12,7 +12,7 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
-from app.parsing.base import ConvertedSource
+from app.parsing.base import ConvertedSource, ProgressCallback
 
 logger = logging.getLogger(__name__)
 
@@ -42,9 +42,14 @@ class MarkdownConverter:
         output_dir: Path,
         *,
         describe_images: bool,
+        progress_callback: ProgressCallback | None = None,
     ) -> ConvertedSource:
         """Read the Markdown source and hand it to the shared pipeline as-is."""
 
+        if progress_callback:
+            progress_callback(
+                "extracting_content", "Reading Markdown source", None, None, None
+            )
         try:
             raw = source_path.read_text(encoding="utf-8")
         except UnicodeDecodeError:
@@ -62,6 +67,10 @@ class MarkdownConverter:
             )
 
         stem = self._safe_output_stem(source_path.stem)
+        if progress_callback:
+            progress_callback(
+                "building_markdown", "Normalizing Markdown content", None, None, None
+            )
         content_dir = output_dir / "content"
         content_dir.mkdir(parents=True, exist_ok=True)
         markdown_path = content_dir / f"{stem}.md"

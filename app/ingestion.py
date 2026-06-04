@@ -25,6 +25,7 @@ from fastapi import UploadFile
 from app.config import settings
 from app.parsing import (
     ConvertedSource,
+    ProgressCallback,
     SemanticChunker,
     parse_markdown_to_elements,
     resolve_converter,
@@ -136,7 +137,13 @@ def validate_pdf_page_limit(source_path: Path) -> None:
         )
 
 
-def convert_source(source_path: Path, *, filename: str, mime: Optional[str] = None) -> ConvertedSource:
+def convert_source(
+    source_path: Path,
+    *,
+    filename: str,
+    mime: Optional[str] = None,
+    progress_callback: ProgressCallback | None = None,
+) -> ConvertedSource:
     """Stage 1 (format-specific): resolve a converter and produce Markdown.
 
     Raises:
@@ -151,6 +158,7 @@ def convert_source(source_path: Path, *, filename: str, mime: Optional[str] = No
         source_path,
         output_dir,
         describe_images=settings.document_describe_images,
+        progress_callback=progress_callback,
     )
 
 
@@ -159,6 +167,7 @@ def chunk_converted_source(
     *,
     source_path: Path,
     filename: str,
+    progress_callback: ProgressCallback | None = None,
 ) -> Dict[str, Any]:
     """Stage 2 (shared): turn a converted source into persisted chunk payloads.
 
@@ -178,7 +187,7 @@ def chunk_converted_source(
         elements = parse_markdown_to_elements(converted.markdown)
 
     page_count = int(converted.source_metadata.get("page_count", 0) or 0)
-    chunks = SemanticChunker().chunk(
+    chunks = SemanticChunker(progress_callback=progress_callback).chunk(
         elements,
         filename=filename,
         stem=stem,

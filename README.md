@@ -9,7 +9,7 @@ Nothing is imported from any external project; the folder can be moved anywhere
 and run on its own.
 
 ```
-upload ──▶ 202 pending ──▶ [background task] ──▶ Markdown + chunks ──▶ Postgres
+upload ──▶ 202 queued ──▶ [background task] ──▶ Markdown + chunks ──▶ Postgres
                               │
 source ──▶ [Converter] ──▶ Markdown (+elements) ──▶ [SemanticChunker]
         format-specific (per type)                shared for every format
@@ -34,9 +34,15 @@ source ──▶ [Converter] ──▶ Markdown (+elements) ──▶ [SemanticC
 
 Uploads are capped at 10 MiB and PDFs at 20 pages by default. Accepted uploads
 return `202` and run through FastAPI's in-process background tasks. Documents
-move through `pending`, `processing`, `completed`, or `failed`; failed
+move through `queued`, `processing`, `completed`, or `failed`; failed
 ingestions retain their status/error record while all local artifacts are
 removed.
+
+While processing, a lightweight ingestion endpoint reports the current stage,
+an honest stage-specific progress count when available, and controlled failure
+codes/messages. Stages are `extracting_content`, `describing_images`,
+`building_markdown`, `analyzing_content`, `embedding_chunks`,
+`persisting_results`, and `cleaning_up`.
 
 ## Run
 
@@ -69,6 +75,7 @@ Opens at http://localhost:3000 (API on port 8000; CORS allows localhost:3000).
 | GET | `/files/{document_id}/images/{filename}` | Stream an extracted PNG (signed). |
 | GET | `/documents` | List all documents (summaries, newest first). |
 | GET | `/documents/{document_id}` | Document record. |
+| GET | `/documents/{document_id}/ingestion` | Lightweight lifecycle stage, progress, and failure status for polling. |
 | GET | `/documents/{document_id}/markdown` | Full converted Markdown. |
 | GET | `/documents/{document_id}/chunks` | All chunks for a document. |
 | GET | `/documents/{document_id}/embeddings` | All chunk IDs/indexes and embeddings for a document. |

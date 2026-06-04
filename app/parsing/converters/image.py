@@ -16,7 +16,7 @@ from pathlib import Path
 
 from PIL import Image, UnidentifiedImageError
 
-from app.parsing.base import ConvertedSource, ImageBlock
+from app.parsing.base import ConvertedSource, ImageBlock, ProgressCallback
 from app.parsing.markdown import MarkdownBuilder
 from app.parsing.converters.pdf import ImageDescriber, VLMAPIError
 
@@ -52,6 +52,7 @@ class ImageConverter:
         output_dir: Path,
         *,
         describe_images: bool,
+        progress_callback: ProgressCallback | None = None,
     ) -> ConvertedSource:
         """Describe the image with the VLM and emit a Markdown description.
 
@@ -60,6 +61,10 @@ class ImageConverter:
         PNG is also what the image-streaming endpoint serves.
         """
 
+        if progress_callback:
+            progress_callback(
+                "extracting_content", "Decoding and normalizing image", None, None, None
+            )
         stem = self._safe_output_stem(source_path.stem)
         content_dir = output_dir / "content"
         content_dir.mkdir(parents=True, exist_ok=True)
@@ -76,12 +81,24 @@ class ImageConverter:
             )
 
         try:
+            if progress_callback:
+                progress_callback(
+                    "describing_images", "Describing image", 0, 1, "images"
+                )
             description = ImageDescriber().send_to_vlm(png_path)
+            if progress_callback:
+                progress_callback(
+                    "describing_images", "Image description completed", 1, 1, "images"
+                )
         except VLMAPIError as exc:
             raise ImageConversionError(
                 f"Image description failed for {source_path.name}: {exc}"
             ) from exc
 
+        if progress_callback:
+            progress_callback(
+                "building_markdown", "Building Markdown from image description", None, None, None
+            )
         image_block = ImageBlock(
             page_number=0,
             bbox=(0.0, 0.0, 0.0, 0.0),

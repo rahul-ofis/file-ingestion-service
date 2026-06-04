@@ -14,7 +14,13 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Protocol, runtime_checkable
+from typing import Any, Callable, Protocol, runtime_checkable
+
+
+ProgressCallback = Callable[
+    [str, str, int | None, int | None, str | None],
+    None,
+]
 
 
 @dataclass(frozen=True)
@@ -146,6 +152,7 @@ class Converter(Protocol):
         output_dir: Path,
         *,
         describe_images: bool,
+        progress_callback: ProgressCallback | None = None,
     ) -> ConvertedSource:
         """Parse ``source_path`` into Markdown (+ elements when available)."""
         ...

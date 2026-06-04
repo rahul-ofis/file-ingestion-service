@@ -31,6 +31,16 @@ from app.db import Base, SessionLocal, engine
 
 logger = logging.getLogger(__name__)
 
+_TRACKED_INGESTION_STAGES = {
+    "extracting_content",
+    "describing_images",
+    "building_markdown",
+    "analyzing_content",
+    "embedding_chunks",
+    "persisting_results",
+    "cleaning_up",
+}
+
 
 class DocumentModel(Base):
     """SQLAlchemy model for parsed documents (generic, multi-format)."""
@@ -46,8 +56,18 @@ class DocumentModel(Base):
     source_type = Column(String(64), nullable=True)
     media_type = Column(String(128), nullable=True)
     asset_dir = Column(Text, nullable=True)
-    status = Column(String(32), nullable=False, default="pending", index=True)
+    status = Column(String(32), nullable=False, default="queued", index=True)
+    ingestion_stage = Column(String(64), nullable=True)
+    completed_stages = Column(JSONB, nullable=False, default=list)
+    progress_current = Column(Integer, nullable=True)
+    progress_total = Column(Integer, nullable=True)
+    progress_unit = Column(String(32), nullable=True)
+    status_message = Column(Text, nullable=True)
+    failure_code = Column(String(64), nullable=True)
+    failure_stage = Column(String(64), nullable=True)
     failure_message = Column(Text, nullable=True)
+    started_at = Column(DateTime, nullable=True)
+    completed_at = Column(DateTime, nullable=True)
     # Folds page_count/unreadable_pages plus per-format extras (width/height...).
     source_metadata = Column(JSONB, nullable=True, default=dict)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
@@ -91,7 +111,7 @@ def init_db() -> None:
     logger.info("Initialized database schema")
 
 
-def create_pending_document(
+def create_queued_document(
     *,
     document_id: str,
     file_name: str,
@@ -108,7 +128,10 @@ def create_pending_document(
                 source_path=source_path,
                 source_type=source_type,
                 media_type=media_type,
-                status="pending",
+                status="queued",
+                ingestion_stage="queued",
+                completed_stages=[],
+                status_message="Upload accepted and queued for ingestion",
                 source_metadata={},
             )
         )
@@ -121,14 +144,63 @@ def create_pending_document(
 
 
 def mark_document_processing(document_id: str) -> bool:
-    return _update_document_status(document_id, status="processing", failure_message=None)
+    return _update_document_status(
+        document_id,
+        status="processing",
+        ingestion_stage="extracting_content",
+        status_message="Extracting content from source",
+        progress_current=None,
+        progress_total=None,
+        progress_unit=None,
+        failure_code=None,
+        failure_stage=None,
+        failure_message=None,
+        started_at=datetime.utcnow(),
+        completed_at=None,
+    )
 
 
-def mark_document_failed(document_id: str, failure_message: str) -> None:
+def update_ingestion_progress(
+    document_id: str,
+    *,
+    stage: str,
+    message: str,
+    current: Optional[int] = None,
+    total: Optional[int] = None,
+    unit: Optional[str] = None,
+    complete_previous_stage: bool = True,
+) -> bool:
+    return _update_document_status(
+        document_id,
+        status="processing",
+        ingestion_stage=stage,
+        status_message=message,
+        progress_current=current,
+        progress_total=total,
+        progress_unit=unit,
+        _complete_previous_stage=complete_previous_stage,
+    )
+
+
+def mark_document_failed(
+    document_id: str,
+    *,
+    failure_code: str,
+    failure_stage: str,
+    failure_message: str,
+) -> None:
     _update_document_status(
         document_id,
         status="failed",
+        ingestion_stage=failure_stage,
+        status_message="Ingestion failed; generated artifacts were cleaned up",
+        progress_current=None,
+        progress_total=None,
+        progress_unit=None,
+        failure_code=failure_code,
+        failure_stage=failure_stage,
         failure_message=failure_message,
+        completed_at=datetime.utcnow(),
         source_path=None,
         markdown_path=None,
         chunks_path=None,
@@ -144,6 +216,18 @@ def _update_document_status(document_id: str, *, status: str, **values: Any) -> 
             return False
         row.status = status
         row.updated_at = datetime.utcnow()
+        complete_previous_stage = bool(values.pop("_complete_previous_stage", True))
+        next_stage = values.get("ingestion_stage")
+        if (
+            complete_previous_stage
+            and next_stage
+            and next_stage != row.ingestion_stage
+            and row.ingestion_stage in _TRACKED_INGESTION_STAGES
+        ):
+            completed = list(row.completed_stages or [])
+            if row.ingestion_stage not in completed:
+                completed.append(row.ingestion_stage)
+            row.completed_stages = completed
         for key, value in values.items():
             setattr(row, key, value)
         session.commit()
@@ -184,7 +268,20 @@ def upsert_document_with_chunks(
             existing.asset_dir = asset_dir
             existing.source_metadata = source_metadata or {}
             existing.status = "completed"
+            completed = list(existing.completed_stages or [])
+            if existing.ingestion_stage in _TRACKED_INGESTION_STAGES:
+                if existing.ingestion_stage not in completed:
+                    completed.append(existing.ingestion_stage)
+            existing.completed_stages = completed
+            existing.ingestion_stage = "completed"
+            existing.status_message = "Ingestion completed successfully"
+            existing.progress_current = None
+            existing.progress_total = None
+            existing.progress_unit = None
+            existing.failure_code = None
+            existing.failure_stage = None
             existing.failure_message = None
+            existing.completed_at = datetime.utcnow()
             existing.updated_at = datetime.utcnow()
             # Replace chunks wholesale.
             session.query(ChunkModel).filter(ChunkModel.document_id == document_id).delete()
@@ -330,6 +427,11 @@ def _document_summary_to_dict(row: DocumentModel, chunk_count: int) -> Dict[str,
         "media_type": row.media_type or "application/octet-stream",
         "chunk_count": chunk_count,
         "status": row.status,
+        "ingestion_stage": row.ingestion_stage,
+        "completed_stages": list(row.completed_stages or []),
+        "status_message": row.status_message,
+        "failure_code": row.failure_code,
+        "failure_stage": row.failure_stage,
         "failure_message": row.failure_message,
         "page_count": int(metadata.get("page_count", 0) or 0),
         "created_at": row.created_at.isoformat() if row.created_at else None,
@@ -346,6 +448,11 @@ def _document_to_dict(row: DocumentModel, *, include_paths: bool = False) -> Dic
         "media_type": row.media_type or "application/octet-stream",
         "source_metadata": metadata,
         "status": row.status,
+        "ingestion_stage": row.ingestion_stage,
+        "completed_stages": list(row.completed_stages or []),
+        "status_message": row.status_message,
+        "failure_code": row.failure_code,
+        "failure_stage": row.failure_stage,
         "failure_message": row.failure_message,
         "page_count": int(metadata.get("page_count", 0) or 0),
         "unreadable_pages": list(metadata.get("unreadable_pages", []) or []),
@@ -362,6 +469,38 @@ def _document_to_dict(row: DocumentModel, *, include_paths: bool = False) -> Dic
             }
         )
     return result
+
+
+def get_ingestion_status(document_id: str) -> Optional[Dict[str, Any]]:
+    session = SessionLocal()
+    try:
+        row = session.get(DocumentModel, document_id)
+        if row is None:
+            return None
+        percent: Optional[int] = None
+        if row.progress_total and row.progress_current is not None:
+            percent = min(100, round((row.progress_current / row.progress_total) * 100))
+        return {
+            "document_id": row.id,
+            "status": row.status,
+            "stage": row.ingestion_stage,
+            "completed_stages": list(row.completed_stages or []),
+            "message": row.status_message,
+            "progress": {
+                "current": row.progress_current,
+                "total": row.progress_total,
+                "unit": row.progress_unit,
+                "percent": percent,
+            },
+            "failure_code": row.failure_code,
+            "failure_stage": row.failure_stage,
+            "failure_message": row.failure_message,
+            "started_at": row.started_at.isoformat() if row.started_at else None,
+            "updated_at": row.updated_at.isoformat() if row.updated_at else None,
+            "completed_at": row.completed_at.isoformat() if row.completed_at else None,
+        }
+    finally:
+        session.close()
 
 
 def _chunk_to_dict(row: ChunkModel, *, include_embedding: bool = False) -> Dict[str, Any]:

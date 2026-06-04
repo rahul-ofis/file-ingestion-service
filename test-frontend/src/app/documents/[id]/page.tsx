@@ -20,18 +20,18 @@ export default async function DocumentPage({ params }: Props) {
   const { id } = await params;
 
   let documentRes;
-  let chunksRes;
+  let chunks: Awaited<ReturnType<typeof fetchDocumentChunks>>["chunks"] = [];
   try {
-    [documentRes, chunksRes] = await Promise.all([
-      fetchDocument(id),
-      fetchDocumentChunks(id),
-    ]);
+    documentRes = await fetchDocument(id);
+    if (documentRes.document.status === "completed") {
+      const chunksRes = await fetchDocumentChunks(id);
+      chunks = chunksRes.chunks;
+    }
   } catch {
     notFound();
   }
 
   const doc = documentRes.document;
-  const chunks = chunksRes.chunks;
 
   return (
     <div className="mx-auto max-w-4xl px-4 py-10 sm:px-6">
@@ -56,8 +56,14 @@ export default async function DocumentPage({ params }: Props) {
 
       <div className="space-y-6">
         <IngestionStatus
-          status={doc.status}
-          failureMessage={doc.failure_message}
+          documentId={doc.document_id}
+          initialStatus={doc.status}
+          initialStage={doc.ingestion_stage}
+          initialCompletedStages={doc.completed_stages}
+          initialMessage={doc.status_message}
+          initialFailureCode={doc.failure_code}
+          initialFailureStage={doc.failure_stage}
+          initialFailureMessage={doc.failure_message}
         />
         <Card title="Metadata">
           <dl className="grid gap-3 text-sm sm:grid-cols-2">

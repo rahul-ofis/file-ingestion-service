@@ -50,6 +50,7 @@ from app.schemas import (
     FileDeleteResponse,
     FileLinksResponse,
     FileUploadResponse,
+    IngestionStatusResponse,
     MarkdownResponse,
     SignedImageUrl,
 )
@@ -77,6 +78,39 @@ def _internal_server_error(action: str, exc: Exception) -> HTTPException:
     return HTTPException(status_code=500, detail=f"Error while {action}: {exc}")
 
 
+def _failure_details(stage: str) -> tuple[str, str]:
+    by_stage = {
+        "extracting_content": (
+            "content_extraction_failed",
+            "Content could not be extracted from the source file.",
+        ),
+        "describing_images": (
+            "image_description_failed",
+            "One or more document images could not be described.",
+        ),
+        "building_markdown": (
+            "markdown_generation_failed",
+            "Converted Markdown could not be generated.",
+        ),
+        "analyzing_content": (
+            "content_analysis_failed",
+            "The document could not be analyzed for semantic chunk boundaries.",
+        ),
+        "embedding_chunks": (
+            "embedding_generation_failed",
+            "Embeddings could not be generated for the document chunks.",
+        ),
+        "persisting_results": (
+            "persistence_failed",
+            "Processed document results could not be saved.",
+        ),
+    }
+    return by_stage.get(
+        stage,
+        ("internal_error", "The document could not be ingested because of an internal error."),
+    )
+
+
 def _process_document(
     document_id: str,
     stored_source_path: Path,
@@ -85,20 +119,53 @@ def _process_document(
 ) -> None:
     """Run ingestion after the upload response has been returned."""
     cleanup_paths = expected_document_paths(stored_source_path)
+    active_stage = "extracting_content"
+
+    def report_progress(
+        stage: str,
+        message: str,
+        current: int | None,
+        total: int | None,
+        unit: str | None,
+    ) -> None:
+        nonlocal active_stage
+        active_stage = stage
+        storage.update_ingestion_progress(
+            document_id,
+            stage=stage,
+            message=message,
+            current=current,
+            total=total,
+            unit=unit,
+        )
+
     try:
         if not storage.mark_document_processing(document_id):
             delete_document_files(cleanup_paths)
             return
-        converted = convert_source(stored_source_path, filename=filename, mime=mime)
+        converted = convert_source(
+            stored_source_path,
+            filename=filename,
+            mime=mime,
+            progress_callback=report_progress,
+        )
         parsed_document = chunk_converted_source(
             converted,
             source_path=stored_source_path,
             filename=Path(filename).name,
+            progress_callback=report_progress,
         )
         parsed_chunks = parsed_document.get("chunks", [])
         if not parsed_chunks:
             raise DocumentIngestionError("No semantic chunks were produced from uploaded file")
 
+        report_progress(
+            "persisting_results",
+            f"Saving document and {len(parsed_chunks)} chunks",
+            None,
+            None,
+            None,
+        )
         storage.upsert_document_with_chunks(
             document_id=document_id,
             file_name=parsed_document["file_name"],
@@ -114,9 +181,25 @@ def _process_document(
         )
     except Exception as exc:
         logger.exception("Background ingestion failed for document %s", document_id)
+        failed_stage = active_stage
+        failure_code, failure_message = _failure_details(failed_stage)
+        try:
+            storage.update_ingestion_progress(
+                document_id,
+                stage="cleaning_up",
+                message="Removing artifacts from failed ingestion",
+                complete_previous_stage=False,
+            )
+        except Exception:
+            logger.exception("Could not update cleanup stage for document %s", document_id)
         delete_document_files(cleanup_paths)
         try:
-            storage.mark_document_failed(document_id, str(exc))
+            storage.mark_document_failed(
+                document_id,
+                failure_code=failure_code,
+                failure_stage=failed_stage,
+                failure_message=failure_message,
+            )
         except Exception:
             logger.exception("Could not mark document %s as failed", document_id)
 
@@ -146,7 +229,7 @@ async def upload_file(
 
         media_type = converter.media_type(stored_source_path)
         await asyncio.to_thread(
-            storage.create_pending_document,
+            storage.create_queued_document,
             document_id=doc_id,
             file_name=Path(file.filename).name,
             source_path=str(stored_source_path.relative_to(_service_root())),
@@ -164,7 +247,7 @@ async def upload_file(
         return FileUploadResponse(
             document_id=doc_id,
             file_name=Path(file.filename).name,
-            status="pending",
+            status="queued",
             source_type=converter.source_type,
             media_type=media_type,
         )
@@ -416,6 +499,23 @@ async def get_document_by_id(document_id: str):
         raise
     except Exception as e:
         raise _internal_server_error(f"fetching document {document_id}", e)
+
+
+@router.get(
+    "/documents/{document_id}/ingestion",
+    response_model=IngestionStatusResponse,
+)
+async def get_document_ingestion_status(document_id: str):
+    """Return the lightweight ingestion lifecycle snapshot used for polling."""
+    try:
+        ingestion = await asyncio.to_thread(storage.get_ingestion_status, document_id)
+        if not ingestion:
+            raise HTTPException(status_code=404, detail=f"Document {document_id} not found")
+        return IngestionStatusResponse(**ingestion)
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise _internal_server_error(f"fetching ingestion status for document {document_id}", e)
 
 
 @router.get("/documents/{document_id}/chunks", response_model=ChunkListResponse)

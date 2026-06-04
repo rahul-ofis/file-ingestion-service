@@ -1,3 +1,9 @@
+export type IngestionLifecycleStatus =
+  | "queued"
+  | "processing"
+  | "completed"
+  | "failed";
+
 export type HealthResponse = {
   status: string;
   supported_extensions: string[];
@@ -6,7 +12,7 @@ export type HealthResponse = {
 export type FileUploadResponse = {
   document_id: string;
   file_name: string;
-  status: string;
+  status: IngestionLifecycleStatus;
   source_type: string;
   media_type: string;
 };
@@ -26,7 +32,12 @@ export type DocumentSummary = {
   source_type: string | null;
   media_type: string;
   chunk_count: number;
-  status: string;
+  status: IngestionLifecycleStatus;
+  ingestion_stage: string | null;
+  completed_stages: string[];
+  status_message: string | null;
+  failure_code: string | null;
+  failure_stage: string | null;
   failure_message: string | null;
   page_count: number;
   created_at: string | null;
@@ -45,7 +56,12 @@ export type DocumentRecord = {
   source_type: string | null;
   media_type: string;
   source_metadata: Record<string, unknown>;
-  status: string;
+  status: IngestionLifecycleStatus;
+  ingestion_stage: string | null;
+  completed_stages: string[];
+  status_message: string | null;
+  failure_code: string | null;
+  failure_stage: string | null;
   failure_message: string | null;
   page_count: number;
   unreadable_pages: number[];
@@ -113,4 +129,24 @@ export type DocumentEmbeddingsResponse = {
     chunk_index: number;
     embedding: number[] | null;
   }[];
+};
+
+export type IngestionStatusResponse = {
+  document_id: string;
+  status: IngestionLifecycleStatus;
+  stage: string | null;
+  completed_stages: string[];
+  message: string | null;
+  progress: {
+    current: number | null;
+    total: number | null;
+    unit: string | null;
+    percent: number | null;
+  };
+  failure_code: string | null;
+  failure_stage: string | null;
+  failure_message: string | null;
+  started_at: string | null;
+  updated_at: string | null;
+  completed_at: string | null;
 };

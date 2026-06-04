@@ -16,7 +16,7 @@ from typing import Any
 
 from app.config import settings
 from app.openrouter_embeddings import OpenRouterEmbeddingClient, OpenRouterEmbeddingError
-from app.parsing.base import DocumentElement, SemanticChunk
+from app.parsing.base import DocumentElement, ProgressCallback, SemanticChunk
 from app.parsing.markdown import MarkdownBuilder
 
 
@@ -94,11 +94,13 @@ class SemanticChunker:
         similarity_threshold: float = 0.3,
         target_chars: int = 1500,
         max_chars: int = 2500,
+        progress_callback: ProgressCallback | None = None,
     ) -> None:
         self.embedding_model = embedding_model or EmbeddingModel()
         self.similarity_threshold = similarity_threshold
         self.target_chars = target_chars
         self.max_chars = max_chars
+        self.progress_callback = progress_callback
 
     def chunk(
         self,
@@ -194,6 +196,16 @@ class SemanticChunker:
                 heading_in_chunk = True
             if embedding is not None:
                 context_embedding = embedding
+            if self.progress_callback and (
+                index == len(rendered_elements) - 1 or (index + 1) % 10 == 0
+            ):
+                self.progress_callback(
+                    "analyzing_content",
+                    f"Analyzed {index + 1} of {len(rendered_elements)} document elements",
+                    index + 1,
+                    len(rendered_elements),
+                    "elements",
+                )
 
         flush()
         return self._attach_chunk_embeddings(chunks)
@@ -203,7 +215,23 @@ class SemanticChunker:
 
         if not chunks:
             return chunks
+        if self.progress_callback:
+            self.progress_callback(
+                "embedding_chunks",
+                f"Generating embeddings for {len(chunks)} finalized chunks",
+                0,
+                len(chunks),
+                "chunks",
+            )
         vectors = self.embedding_model.encode([chunk.text for chunk in chunks])
+        if self.progress_callback:
+            self.progress_callback(
+                "embedding_chunks",
+                f"Generated embeddings for {len(chunks)} finalized chunks",
+                len(chunks),
+                len(chunks),
+                "chunks",
+            )
         return [
             replace(chunk, embedding=vector) for chunk, vector in zip(chunks, vectors)
         ]
@@ -272,6 +300,14 @@ class SemanticChunker:
             for index, (element, _text, _e) in enumerate(rendered_elements)
             if element.kind == "text"
         ]
+        if self.progress_callback:
+            self.progress_callback(
+                "analyzing_content",
+                f"Generating semantic signals for {len(text_indices)} text elements",
+                0,
+                len(text_indices),
+                "elements",
+            )
         embeddings = self.embedding_model.encode(
             [rendered_elements[index][1] for index in text_indices]
         )

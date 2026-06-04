@@ -24,6 +24,7 @@ from PIL import Image
 from app.parsing.base import (
     ConvertedSource,
     ImageBlock,
+    ProgressCallback,
     TableBlock,
     TextBlock,
     TextLine,
@@ -551,11 +552,15 @@ class ImageDescriber:
         if not self.api_key:
             raise VLMAPIError("OPENROUTER_API_KEY environment variable is required")
 
-    def describe_images(self, images: list[ImageBlock]) -> list[ImageBlock]:
+    def describe_images(
+        self,
+        images: list[ImageBlock],
+        progress_callback: ProgressCallback | None = None,
+    ) -> list[ImageBlock]:
         """Return image blocks with VLM descriptions attached."""
 
         described: list[ImageBlock] = []
-        for image in images:
+        for index, image in enumerate(images, start=1):
             try:
                 description = self.send_to_vlm(image.path)
             except VLMAPIError as exc:
@@ -568,6 +573,14 @@ class ImageDescriber:
                     "objects": [],
                 }
             described.append(replace(image, description=description))
+            if progress_callback:
+                progress_callback(
+                    "describing_images",
+                    f"Described image {index} of {len(images)}",
+                    index,
+                    len(images),
+                    "images",
+                )
         return described
 
     def send_to_vlm(self, image_path: str | Path) -> dict[str, Any]:
@@ -695,6 +708,7 @@ class PdfConverter:
         output_dir: Path,
         *,
         describe_images: bool,
+        progress_callback: ProgressCallback | None = None,
     ) -> ConvertedSource:
         """Parse a PDF into Markdown plus rich ``DocumentElement`` objects."""
 
@@ -705,20 +719,55 @@ class PdfConverter:
         try:
             processor.load_pdf()
             page_count = processor.document.page_count
+            if progress_callback:
+                progress_callback(
+                    "extracting_content",
+                    f"Extracting content from {page_count} PDF pages",
+                    0,
+                    page_count,
+                    "pages",
+                )
             text_blocks = processor.extract_text()
             table_blocks = processor.extract_tables()
             image_blocks = processor.extract_images()
+            if progress_callback:
+                progress_callback(
+                    "extracting_content",
+                    f"Extracted content from {page_count} PDF pages",
+                    page_count,
+                    page_count,
+                    "pages",
+                )
 
             described_images = image_blocks
             if image_blocks and describe_images:
                 try:
-                    described_images = ImageDescriber().describe_images(image_blocks)
+                    if progress_callback:
+                        progress_callback(
+                            "describing_images",
+                            f"Describing {len(image_blocks)} extracted images",
+                            0,
+                            len(image_blocks),
+                            "images",
+                        )
+                    described_images = ImageDescriber().describe_images(
+                        image_blocks,
+                        progress_callback=progress_callback,
+                    )
                 except Exception:
                     logger.warning(
                         "Image descriptions unavailable, continuing without VLM output",
                         exc_info=True,
                     )
 
+            if progress_callback:
+                progress_callback(
+                    "building_markdown",
+                    "Building normalized Markdown and document elements",
+                    None,
+                    None,
+                    None,
+                )
             elements = MarkdownBuilder.merge_elements(
                 text_blocks=text_blocks,
                 image_blocks=described_images,

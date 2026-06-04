@@ -10,6 +10,7 @@ import type {
   HealthResponse,
   MarkdownResponse,
   DocumentEmbeddingsResponse,
+  IngestionStatusResponse,
 } from "./types";
 
 export const API_BASE =
@@ -74,6 +75,14 @@ export async function fetchDocument(
   documentId: string,
 ): Promise<DocumentResponse> {
   return request<DocumentResponse>(`/api/v1/documents/${documentId}`);
+}
+
+export async function fetchIngestionStatus(
+  documentId: string,
+): Promise<IngestionStatusResponse> {
+  return request<IngestionStatusResponse>(
+    `/api/v1/documents/${documentId}/ingestion`,
+  );
 }
 
 export async function fetchDocumentChunks(
