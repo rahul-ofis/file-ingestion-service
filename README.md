@@ -50,11 +50,39 @@ codes/messages. Stages are `extracting_content`, `describing_images`,
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 cp .env.example .env   # set DATABASE_URL, OPENROUTER_API_KEY, EMBEDDING_MODEL, FILE_SIGNING_SECRET
+alembic upgrade head
 uvicorn app.main:app --reload --port 8000
 ```
 
-The schema and `vector` extension are created on startup. PostgreSQL must be
-running, reachable at `DATABASE_URL`, and allow `CREATE EXTENSION vector`.
+PostgreSQL must be running, the database named in `DATABASE_URL` must exist,
+and the configured user must be allowed to run `CREATE EXTENSION vector`.
+Alembic owns the database schema; application startup does not create or alter
+tables.
+
+### Database migrations
+
+The first migration is `0001_initial_schema`. Apply all pending migrations
+before starting the API:
+
+```bash
+alembic upgrade head
+```
+
+After changing a SQLAlchemy model, generate and review a migration before
+applying it:
+
+```bash
+alembic revision --autogenerate -m "describe schema change"
+alembic upgrade head
+```
+
+Useful inspection and rollback commands:
+
+```bash
+alembic current
+alembic check
+alembic downgrade -1
+```
 
 ### Dev UI (Next.js)
 
@@ -98,7 +126,7 @@ No user/organization scoping. No legacy `pdf_path`/`images_dir` columns.
 
 ```
 app/
-  main.py          FastAPI app + lifespan (init db)
+  main.py          FastAPI app + lifespan
   config.py        env-driven settings
   openrouter_embeddings.py  OpenRouter /v1/embeddings client
   db.py            engine/session + declarative base

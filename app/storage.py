@@ -22,7 +22,6 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     func,
-    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from pgvector.sqlalchemy import Vector
@@ -100,15 +99,6 @@ class ChunkModel(Base):
         UniqueConstraint("document_id", "chunk_index", name="uq_chunks_document_chunk_index"),
         Index("idx_chunks_document", "document_id"),
     )
-
-
-def init_db() -> None:
-    """Create tables idempotently. Safe to call on startup every time."""
-    with engine.connect() as conn:
-        conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
-        conn.commit()
-    Base.metadata.create_all(engine)
-    logger.info("Initialized database schema")
 
 
 def create_queued_document(

@@ -8,7 +8,6 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app import storage
 from app.parsing import supported_extensions
 from app.routes import router
 
@@ -18,7 +17,6 @@ logger = logging.getLogger(__name__)
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    storage.init_db()
     logger.info("Supported upload extensions: %s", supported_extensions())
     yield
 

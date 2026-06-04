@@ -1,0 +1,10 @@
+Database schema migrations for the file ingestion service.
+
+Create a migration:
+    alembic revision --autogenerate -m "describe change"
+
+Apply migrations:
+    alembic upgrade head
+
+Roll back one migration:
+    alembic downgrade -1
