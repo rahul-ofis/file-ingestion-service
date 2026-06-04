@@ -69,11 +69,17 @@ export type DocumentRecord = {
   updated_at: string | null;
 };
 
+/** One merged bounding box per page for a chunk. Coords are absolute PDF points. */
+export type ChunkBbox = {
+  page: number;
+  bbox: [number, number, number, number];
+};
+
 export type ChunkLocation = {
   page_range: [number, number];
   element_range: [number, number];
   char_range: [number, number];
-  bboxes: unknown[];
+  bboxes: ChunkBbox[];
 };
 
 export type ChunkRecord = {

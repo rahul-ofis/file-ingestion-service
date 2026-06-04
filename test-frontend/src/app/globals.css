@@ -3,6 +3,13 @@
 :root {
   --background: #f8fafc;
   --foreground: #0f172a;
+
+  /* Flat functional palette — light mode only, no gradients. */
+  --color-primary: #1d4ed8; /* blue-700  : actions, links, selection */
+  --color-success: #15803d; /* green-700 : completed */
+  --color-warning: #b45309; /* amber-700 : processing / warnings */
+  --color-danger: #b91c1c; /* red-700   : failed / destructive */
+  --color-accent: #4338ca; /* indigo-700: embeddings / AI data */
 }
 
 @theme inline {

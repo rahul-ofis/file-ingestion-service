@@ -1,3 +1,13 @@
+import type { ChunkLocation } from "./types";
+
+export function formatBytes(bytes: number): string {
+  if (!bytes) return "0 B";
+  const units = ["B", "KB", "MB", "GB"];
+  const i = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1);
+  const value = bytes / 1024 ** i;
+  return `${value.toFixed(i === 0 ? 0 : 1)} ${units[i]}`;
+}
+
 export function formatDate(iso: string | null | undefined): string {
   if (!iso) return "—";
   try {
@@ -7,12 +17,7 @@ export function formatDate(iso: string | null | undefined): string {
   }
 }
 
-export function formatLocationSummary(location: {
-  page_range: [number, number];
-  element_range: [number, number];
-  char_range: [number, number];
-  bboxes: unknown[];
-}): string {
+export function formatLocationSummary(location: ChunkLocation): string {
   const [p0, p1] = location.page_range;
   const pages =
     p0 === 0 && p1 === 0 ? "no pages" : p0 === p1 ? `page ${p0}` : `pages ${p0}–${p1}`;

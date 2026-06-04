@@ -1,11 +1,9 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { Card } from "@/components/ui/card";
+import { ChunkLocator } from "@/components/viewer/chunk-locator";
 import { fetchChunk, fetchChunkEmbedding, fetchDocument } from "@/lib/api";
-import {
-  embeddingPreview,
-  formatLocationSummary,
-} from "@/lib/format";
+import { embeddingPreview, formatLocationSummary } from "@/lib/format";
 
 type Props = {
   params: Promise<{ id: string; chunkId: string }>;
@@ -17,6 +15,7 @@ export default async function ChunkPage({ params }: Props) {
   let chunkRes;
   let embeddingRes;
   let fileName = "Document";
+  let mediaType = "";
   try {
     [chunkRes, embeddingRes] = await Promise.all([
       fetchChunk(chunkId),
@@ -27,6 +26,7 @@ export default async function ChunkPage({ params }: Props) {
     }
     const docRes = await fetchDocument(id);
     fileName = docRes.document.file_name;
+    mediaType = docRes.document.media_type;
   } catch {
     notFound();
   }
@@ -56,17 +56,24 @@ export default async function ChunkPage({ params }: Props) {
       <p className="mt-1 font-mono text-xs text-slate-500">{chunk.chunk_id}</p>
 
       <div className="mt-8 space-y-6">
-        <Card title="Location">
-          <p className="text-sm text-slate-700">
-            {formatLocationSummary(chunk.location)}
-          </p>
-          <pre className="mt-4 overflow-auto rounded-lg border border-slate-200 bg-slate-50 p-4 font-mono text-xs text-slate-700">
-            {JSON.stringify(chunk.location, null, 2)}
-          </pre>
+        <Card title="Location" description={formatLocationSummary(chunk.location)}>
+          <ChunkLocator
+            documentId={id}
+            mediaType={mediaType}
+            bboxes={chunk.location.bboxes ?? []}
+          />
+          <details className="mt-4">
+            <summary className="cursor-pointer text-xs font-medium text-slate-500 hover:text-slate-700">
+              Raw location JSON
+            </summary>
+            <pre className="mt-2 overflow-auto rounded-lg border border-slate-200 bg-slate-50 p-4 font-mono text-xs text-slate-700">
+              {JSON.stringify(chunk.location, null, 2)}
+            </pre>
+          </details>
         </Card>
 
         <Card title="Embedding">
-          <p className="font-mono text-sm text-slate-700">
+          <p className="font-mono text-sm text-indigo-700">
             {embeddingPreview(embeddingRes.embedding)}
           </p>
         </Card>

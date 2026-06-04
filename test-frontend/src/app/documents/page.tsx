@@ -1,5 +1,7 @@
 import Link from "next/link";
 import { Card } from "@/components/ui/card";
+import { Badge } from "@/components/ui/status-badge";
+import { statusTone } from "@/lib/colors";
 import { fetchDocuments } from "@/lib/api";
 import { formatDate } from "@/lib/format";
 
@@ -67,6 +69,7 @@ export default async function DocumentsPage() {
                 <tr className="border-b border-slate-200 text-slate-500">
                   <th className="pb-3 pr-4 font-medium">File</th>
                   <th className="pb-3 pr-4 font-medium">Type</th>
+                  <th className="pb-3 pr-4 font-medium">Pages</th>
                   <th className="pb-3 pr-4 font-medium">Chunks</th>
                   <th className="pb-3 pr-4 font-medium">Status</th>
                   <th className="pb-3 pr-4 font-medium">Uploaded</th>
@@ -75,21 +78,34 @@ export default async function DocumentsPage() {
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {documents.map((doc) => (
-                  <tr key={doc.document_id} className="text-slate-800">
+                  <tr
+                    key={doc.document_id}
+                    className="text-slate-800 transition-colors hover:bg-slate-50"
+                  >
                     <td className="py-3 pr-4">
-                      <span className="font-medium text-slate-900">
+                      <Link
+                        href={`/documents/${doc.document_id}`}
+                        className="font-medium text-slate-900 hover:text-blue-700"
+                      >
                         {doc.file_name}
-                      </span>
+                      </Link>
                       <p className="mt-0.5 font-mono text-xs text-slate-400">
                         {doc.document_id.slice(0, 8)}…
                       </p>
                     </td>
-                    <td className="py-3 pr-4 capitalize text-slate-600">
-                      {doc.source_type ?? "—"}
+                    <td className="py-3 pr-4">
+                      <span className="rounded bg-slate-100 px-2 py-0.5 text-xs font-medium uppercase text-slate-600 ring-1 ring-inset ring-slate-200">
+                        {doc.source_type ?? "—"}
+                      </span>
                     </td>
-                    <td className="py-3 pr-4">{doc.chunk_count}</td>
-                    <td className="py-3 pr-4 capitalize text-slate-600">
-                      {doc.status}
+                    <td className="py-3 pr-4 text-slate-600">
+                      {doc.page_count || "—"}
+                    </td>
+                    <td className="py-3 pr-4 text-slate-600">{doc.chunk_count}</td>
+                    <td className="py-3 pr-4">
+                      <Badge tone={statusTone(doc.status)} dot>
+                        {doc.status}
+                      </Badge>
                     </td>
                     <td className="py-3 pr-4 text-slate-600">
                       {formatDate(doc.created_at)}
